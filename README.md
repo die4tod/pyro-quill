@@ -6,6 +6,14 @@ Pindai screenshot bukti transaksi langsung dari galeri atau **Share dari WhatsAp
 
 ---
 
+## Tampilan Aplikasi
+
+| Beranda | Riwayat | Printer | Pengaturan |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/home.jpg" width="200" alt="Beranda Pyro Quill" /> | <img src="docs/screenshots/history.jpg" width="200" alt="Riwayat Transaksi" /> | <img src="docs/screenshots/printer.jpg" width="200" alt="Koneksi Printer" /> | <img src="docs/screenshots/settings.jpg" width="200" alt="Pengaturan API Key" /> |
+
+---
+
 ## Fitur Utama untuk UMKM
 
 - **Scan Bukti Transfer Bank & E-Wallet:** Mengekstrak bank tujuan, rekening penerima, nama, nominal, tanggal, kode referensi, dan data pengirim.
