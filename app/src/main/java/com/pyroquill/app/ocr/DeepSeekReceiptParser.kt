@@ -8,6 +8,7 @@ import com.pyroquill.app.data.ReceiptRecord
 import com.pyroquill.app.data.ReceiptType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -55,6 +56,17 @@ data class ParsedReceiptResult(
     val record: ReceiptRecord
 )
 
+internal data class AiCompletionResult(
+    val content: String,
+    val finishReason: String?
+)
+
+internal class JsonParseFailureException(
+    message: String,
+    val isTruncated: Boolean,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
 class DeepSeekReceiptParser(
     private val client: OkHttpClient = defaultClient()
 ) {
@@ -74,45 +86,90 @@ class DeepSeekReceiptParser(
 
             val endpoint = buildCompletionsUrl(settings.apiBaseUrl)
             val model = settings.apiModel.trim().ifEmpty { "deepseek-chat" }
+            val systemPrompt = buildSystemPrompt(mode)
+            val userPrompt = "Berikut hasil teks OCR dari screenshot transaksi:\n\n$ocrText"
+            val fallbackType = mode.toReceiptTypeOrNull() ?: ReceiptType.TRF
 
-            val requestJson = buildJsonObject {
-                put("model", model)
-                put("temperature", 0.0)
-                put("max_tokens", 1200)
-                put("response_format", buildJsonObject { put("type", "json_object") })
-                put("messages", buildJsonArray {
-                    add(buildJsonObject {
-                        put("role", "system")
-                        put("content", buildSystemPrompt(mode))
-                    })
-                    add(buildJsonObject {
-                        put("role", "user")
-                        put("content", "Berikut hasil teks OCR dari screenshot transaksi:\n\n$ocrText")
-                    })
-                })
-            }.toString()
-
-            val request = Request.Builder()
-                .url(endpoint)
-                .addHeader("Authorization", "Bearer $apiKey")
-                .addHeader("Content-Type", "application/json")
-                .post(requestJson.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val apiMsg = extractErrorMessage(bodyStr)
-                    error("API Error (${response.code}): ${apiMsg ?: response.message}")
+            var lastError: Throwable? = null
+            var lastFinishReason: String? = null
+            for (attempt in 0..1) {
+                val completion = executeCompletionCall(
+                    endpoint = endpoint,
+                    apiKey = apiKey,
+                    model = model,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt
+                )
+                lastFinishReason = completion.finishReason
+                try {
+                    return@runCatching parseJsonResponse(
+                        jsonText = completion.content,
+                        fallbackType = fallbackType,
+                        settings = settings
+                    )
+                } catch (e: JsonParseFailureException) {
+                    lastError = e
+                    val shouldRetry = attempt == 0
+                    if (!shouldRetry) break
+                } catch (e: SerializationException) {
+                    lastError = e
+                    val shouldRetry = attempt == 0
+                    if (!shouldRetry) break
                 }
-                val contentText = extractAssistantContent(bodyStr)
-                    ?: error("Respon AI kosong atau format API tidak dikenali.")
-                parseJsonResponse(
-                    jsonText = contentText,
-                    fallbackType = mode.toReceiptTypeOrNull() ?: ReceiptType.TRF,
-                    settings = settings
+            }
+
+            if (lastFinishReason.equals("length", ignoreCase = true)) {
+                throw IllegalStateException(
+                    "Respon AI terpotong (batas token habis). Coba pindai ulang atau ganti model AI di Pengaturan.",
+                    lastError
                 )
             }
+            throw IllegalStateException(
+                "Format respon AI tidak lengkap atau tidak valid. Silakan coba pindai ulang.",
+                lastError
+            )
+        }
+    }
+
+    private fun executeCompletionCall(
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String
+    ): AiCompletionResult {
+        val requestJson = buildJsonObject {
+            put("model", model)
+            put("temperature", 0.0)
+            put("max_tokens", 4096)
+            put("response_format", buildJsonObject { put("type", "json_object") })
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", userPrompt)
+                })
+            })
+        }.toString()
+
+        val request = Request.Builder()
+            .url(endpoint)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .addHeader("Content-Type", "application/json")
+            .post(requestJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        return client.newCall(request).execute().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val apiMsg = extractErrorMessage(bodyStr)
+                error("API Error (${response.code}): ${apiMsg ?: response.message}")
+            }
+            extractAssistantCompletion(bodyStr)
+                ?: error("Respon AI kosong atau format API tidak dikenali.")
         }
     }
 
@@ -196,9 +253,9 @@ class DeepSeekReceiptParser(
                 - Nominal uang ("amount", "denda", "materai", "ppn", "ppj", "angsuran", "rp_stroom") harus berupa angka bulat integer Rupiah tanpa "Rp", tanpa titik ribuan, dan abaikan ",00" di belakang koma.
                 - Tanggal ("date") ubah sebisa mungkin ke format "DD-MM-YYYY HH:mm:ss" (jika jam tidak ada pakai "00:00:00", jika tanggal tidak ditemukan kosongkan "").
                 - Nomor referensi / SN / No. Transaksi masukkan ke "ref".
-                - Jika suatu field tidak ada pada teks OCR, isi string kosong "" (atau null untuk field biaya PLN opsional). Jangan mengarang data.
+                - Jika suatu field tidak ada pada teks OCR atau tidak relevan dengan "tipe_struk", JANGAN sertakan field tersebut (hemat token output). Jangan mengarang data.
 
-                Skema JSON yang wajib dikembalikan:
+                Skema referensi field JSON (sertakan hanya field yang relevan dan ada nilainya):
                 {
                   "tipe_struk": "trf" | "pln" | "tagihan",
                   "confident": true | false,
@@ -241,14 +298,20 @@ class DeepSeekReceiptParser(
             """.trimIndent()
         }
 
-        internal fun extractAssistantContent(responseBody: String): String? {
+        internal fun extractAssistantCompletion(responseBody: String): AiCompletionResult? {
             return runCatching {
                 val root = jsonParser.parseToJsonElement(responseBody).jsonObject
                 val choices = root["choices"] as? JsonArray ?: return null
                 val first = choices.firstOrNull()?.jsonObject ?: return null
+                val finishReason = first["finish_reason"]?.asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
                 val message = first["message"] as? JsonObject ?: return null
-                message["content"]?.asStringOrNull()
+                val content = message["content"]?.asStringOrNull() ?: return null
+                AiCompletionResult(content = content, finishReason = finishReason)
             }.getOrNull()
+        }
+
+        internal fun extractAssistantContent(responseBody: String): String? {
+            return extractAssistantCompletion(responseBody)?.content
         }
 
         internal fun extractErrorMessage(responseBody: String): String? {
@@ -265,8 +328,27 @@ class DeepSeekReceiptParser(
             settings: AppSettings = AppSettings(),
             nowStr: String = currentTimestampStr()
         ): ParsedReceiptResult {
-            val cleanedJson = stripMarkdownFences(jsonText)
-            val obj = jsonParser.parseToJsonElement(cleanedJson).jsonObject
+            val cleanedJson = extractJsonObjectString(stripMarkdownFences(jsonText))
+            val obj = try {
+                jsonParser.parseToJsonElement(cleanedJson).jsonObject
+            } catch (e: SerializationException) {
+                val rawMsg = e.message.orEmpty()
+                val isTruncated = rawMsg.contains("EOF", ignoreCase = true) ||
+                    rawMsg.contains("Unexpected end", ignoreCase = true) ||
+                    rawMsg.contains("unterminated", ignoreCase = true)
+                val friendlyMsg = if (isTruncated) {
+                    "Respon AI terpotong sebelum JSON selesai. Silakan coba pindai ulang."
+                } else {
+                    "Format respon AI tidak valid. Silakan coba pindai ulang."
+                }
+                throw JsonParseFailureException(friendlyMsg, isTruncated = isTruncated, cause = e)
+            } catch (e: IllegalArgumentException) {
+                throw JsonParseFailureException(
+                    "Format respon AI tidak valid. Silakan coba pindai ulang.",
+                    isTruncated = false,
+                    cause = e
+                )
+            }
 
             val rawType = (obj["tipe_struk"] ?: obj["detected_type"])?.asStringOrNull()?.lowercase()?.trim()
             val detectedType = when (rawType) {
@@ -411,6 +493,18 @@ class DeepSeekReceiptParser(
                 }
             }
             return trimmed.trim()
+        }
+
+        private fun extractJsonObjectString(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed
+            val firstBrace = trimmed.indexOf('{')
+            val lastBrace = trimmed.lastIndexOf('}')
+            return if (firstBrace != -1 && lastBrace > firstBrace) {
+                trimmed.substring(firstBrace, lastBrace + 1)
+            } else {
+                trimmed
+            }
         }
 
         private fun currentTimestampStr(): String {

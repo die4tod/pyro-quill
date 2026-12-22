@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.pyroquill.app.data.AppSettings
+import com.pyroquill.app.data.ParseMode
 import com.pyroquill.app.data.ReceiptRecord
 import com.pyroquill.app.data.ReceiptType
 import com.pyroquill.app.ocr.ScanMode
@@ -151,7 +152,7 @@ fun HomeScreen(
                     }
                 }
 
-                if (settings.apiKey.isBlank()) {
+                if (settings.parseMode == ParseMode.AI_ONLY && settings.apiKey.isBlank()) {
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()

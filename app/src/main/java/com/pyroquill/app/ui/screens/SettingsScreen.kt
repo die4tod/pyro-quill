@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.pyroquill.app.data.AdminFeeType
 import com.pyroquill.app.data.AdminRule
 import com.pyroquill.app.data.AppSettings
+import com.pyroquill.app.data.ParseMode
 import com.pyroquill.app.data.SenderProfile
 import com.pyroquill.app.data.ThemeMode
 import com.pyroquill.app.printer.BitmapReceiptRenderer
@@ -78,6 +79,7 @@ fun SettingsScreen(
     testingConnection: Boolean,
     testConnectionResult: String?,
     onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectParseMode: (ParseMode) -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
     onTestApiConnection: (AppSettings) -> Unit,
     onClearTestResult: () -> Unit,
@@ -120,6 +122,7 @@ fun SettingsScreen(
         apiKey = apiKey.trim(),
         apiBaseUrl = apiBaseUrl.trim().ifEmpty { "https://api.deepseek.com" },
         apiModel = apiModel.trim().ifEmpty { "deepseek-chat" },
+        parseMode = settings.parseMode,
         storeName = storeName.trim().ifEmpty { "PYRO QUILL CELL" },
         storeAddress = storeAddress.trim(),
         storeFooter = storeFooter.trim().ifEmpty { "TERIMA KASIH" },
@@ -183,67 +186,102 @@ fun SettingsScreen(
             }
         }
 
-        // Section 1: DeepSeek API
+        // Section 1: Parse Mode & DeepSeek API
         item {
-            SettingsCard(title = "AI & API Key (DeepSeek)") {
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("DeepSeek API Key") },
-                    placeholder = { Text("sk-...") },
-                    singleLine = true,
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Tampilkan/Sembunyikan"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = apiBaseUrl,
-                    onValueChange = { apiBaseUrl = it },
-                    label = { Text("Base URL API") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = apiModel,
-                    onValueChange = { apiModel = it },
-                    label = { Text("Model AI") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            SettingsCard(title = "Mode Parsing & AI") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = settings.parseMode == ParseMode.HYBRID,
+                        onClick = { onSelectParseMode(ParseMode.HYBRID) },
+                        label = { Text("Hybrid", fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = settings.parseMode == ParseMode.OFFLINE,
+                        onClick = { onSelectParseMode(ParseMode.OFFLINE) },
+                        label = { Text("Offline", fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = settings.parseMode == ParseMode.AI_ONLY,
+                        onClick = { onSelectParseMode(ParseMode.AI_ONLY) },
+                        label = { Text("AI Saja", fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 Text(
-                    text = "Teks dibaca di perangkat (ML Kit), lalu diparsing langsung ke DeepSeek menggunakan API Key Anda.",
+                    text = when (settings.parseMode) {
+                        ParseMode.HYBRID -> "Pakai DeepSeek AI bila API Key terisi & online; otomatis beralih ke parser Offline bila offline atau API gagal."
+                        ParseMode.OFFLINE -> "100% offline di perangkat (ML Kit + parser lokal). Instan, gratis, dan tanpa API Key."
+                        ParseMode.AI_ONLY -> "Selalu menggunakan DeepSeek AI. Membutuhkan API Key dan koneksi internet."
+                    },
                     fontSize = 11.sp,
                     color = PyroColors.TextMuted
                 )
-                OutlinedButton(
-                    onClick = { onTestApiConnection(buildDraft()) },
-                    enabled = !testingConnection,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    if (testingConnection) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Menguji Koneksi...")
-                    } else {
-                        Text("Test Koneksi API")
-                    }
-                }
-                if (!testConnectionResult.isNullOrBlank()) {
-                    val isOk = testConnectionResult.startsWith("Koneksi berhasil")
-                    Text(
-                        text = testConnectionResult,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isOk) PyroColors.Success else PyroColors.Danger
+
+                if (settings.parseMode != ParseMode.OFFLINE) {
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("DeepSeek API Key") },
+                        placeholder = { Text("sk-...") },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showApiKey = !showApiKey }) {
+                                Icon(
+                                    if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Tampilkan/Sembunyikan"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = apiBaseUrl,
+                        onValueChange = { apiBaseUrl = it },
+                        label = { Text("Base URL API") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = apiModel,
+                        onValueChange = { apiModel = it },
+                        label = { Text("Model AI") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Teks dibaca di perangkat (ML Kit), lalu diparsing langsung ke DeepSeek menggunakan API Key Anda.",
+                        fontSize = 11.sp,
+                        color = PyroColors.TextMuted
+                    )
+                    OutlinedButton(
+                        onClick = { onTestApiConnection(buildDraft()) },
+                        enabled = !testingConnection,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (testingConnection) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Menguji Koneksi...")
+                        } else {
+                            Text("Test Koneksi API")
+                        }
+                    }
+                    if (!testConnectionResult.isNullOrBlank()) {
+                        val isOk = testConnectionResult.startsWith("Koneksi berhasil")
+                        Text(
+                            text = testConnectionResult,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isOk) PyroColors.Success else PyroColors.Danger
+                        )
+                    }
                 }
             }
         }

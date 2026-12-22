@@ -12,6 +12,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -58,7 +59,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIncomingShareIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingShareIntent(intent)
+        }
 
         setContent {
             val settings by viewModel.settings.collectAsState()
@@ -93,8 +96,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingShareIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        if (intent.action == Intent.ACTION_SEND &&
+            (intent.type?.startsWith("image/") == true || intent.type == "*/*")
+        ) {
             val imageUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
             if (imageUri != null) {
                 intent.action = null
                 viewModel.processImageUri(imageUri, ScanMode.AUTO)
@@ -214,7 +221,11 @@ private fun PyroQuillApp(
                     onPrint = viewModel::printCurrentReceipt
                 )
             } else {
-                Crossfade(targetState = isInitialLoading, label = "initialLoading") { loading ->
+                Crossfade(
+                    targetState = isInitialLoading,
+                    animationSpec = tween(durationMillis = 100),
+                    label = "initialLoading"
+                ) { loading ->
                     if (loading) {
                         HomeSkeletonScreen(isDark = isDarkTheme)
                     } else {
@@ -279,6 +290,7 @@ private fun PyroQuillApp(
                                 testingConnection = testingConnection,
                                 testConnectionResult = testConnectionResult,
                                 onSelectThemeMode = viewModel::setThemeMode,
+                                onSelectParseMode = viewModel::setParseMode,
                                 onSaveSettings = viewModel::saveSettings,
                                 onTestApiConnection = viewModel::testApiConnection,
                                 onClearTestResult = viewModel::clearTestConnectionResult,

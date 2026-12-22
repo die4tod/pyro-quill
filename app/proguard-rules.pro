@@ -34,5 +34,15 @@
 -keep class com.google.android.gms.internal.mlkit_vision_common.** { *; }
 -keep class com.google.android.gms.internal.mlkit_common.** { *; }
 -keep class com.google.firebase.components.** { *; }
+-keep class com.google.android.odml.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}
+-keep,allowshrinking interface com.google.firebase.components.ComponentRegistrar
+-keep class com.google.firebase.encoders.** { *; }
+-keep class com.google.firebase.inject.** { *; }
+-keep class com.google.firebase.events.** { *; }
+-dontwarn com.google.android.odml.**
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.libraries.vision.**

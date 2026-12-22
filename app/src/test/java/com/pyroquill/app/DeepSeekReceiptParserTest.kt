@@ -149,4 +149,65 @@ class DeepSeekReceiptParserTest {
         assertEquals("********6018", parsed.record.recipientAccount)
         assertEquals("****8733", parsed.record.senderAccount)
     }
+
+    @Test
+    fun parseJsonResponse_truncatedJsonThrowsFriendlyMessage() {
+        val truncated = """{"tipe_struk":"trf","confident":true,"date":"21-12-2026 19:17:00","ref":"2026122110121420010100166483636482369","amount":100000,"note":"Send Money","r_bank"""
+        var thrown: IllegalStateException? = null
+        try {
+            DeepSeekReceiptParser.parseJsonResponse(truncated, ReceiptType.TRF)
+        } catch (e: IllegalStateException) {
+            thrown = e
+        }
+        val msg = thrown?.message.orEmpty()
+        assertTrue("Expected IllegalStateException to be thrown", thrown != null)
+        assertFalse("Should not leak raw parser error: $msg", msg.contains("Unexpected JSON token"))
+        assertTrue("Expected friendly Indonesian message: $msg", msg.contains("terpotong", ignoreCase = true))
+    }
+
+    @Test
+    fun parseJsonResponse_extractsJsonWrappedInExtraProse() {
+        val wrapped = """
+            Berikut hasil ekstraksi struk Anda:
+            {"tipe_struk":"trf","confident":true,"amount":50000,"r_bank":"DANA","r_name":"ANI"}
+            Semoga membantu.
+        """.trimIndent()
+
+        val parsed = DeepSeekReceiptParser.parseJsonResponse(wrapped, ReceiptType.TRF)
+        assertEquals(ReceiptType.TRF, parsed.detectedType)
+        assertEquals(50_000L, parsed.record.amount)
+        assertEquals("DANA", parsed.record.recipientBank)
+        assertEquals("ANI", parsed.record.recipientName)
+    }
+
+    @Test
+    fun extractAssistantCompletion_readsContentAndFinishReason() {
+        val lengthBody = """
+            {
+              "choices": [
+                {
+                  "finish_reason": "length",
+                  "message": { "content": "{\"tipe_struk\":\"trf\"" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val lengthCompletion = DeepSeekReceiptParser.extractAssistantCompletion(lengthBody)
+        assertEquals("length", lengthCompletion?.finishReason)
+        assertEquals("""{"tipe_struk":"trf"""", lengthCompletion?.content)
+
+        val stopBody = """
+            {
+              "choices": [
+                {
+                  "finish_reason": "stop",
+                  "message": { "content": "{\"tipe_struk\":\"trf\",\"amount\":10000}" }
+                }
+              ]
+            }
+        """.trimIndent()
+        val stopCompletion = DeepSeekReceiptParser.extractAssistantCompletion(stopBody)
+        assertEquals("stop", stopCompletion?.finishReason)
+        assertEquals("""{"tipe_struk":"trf","amount":10000}""", stopCompletion?.content)
+    }
 }

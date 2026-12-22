@@ -10,11 +10,13 @@ import com.pyroquill.app.data.AppRepository
 import com.pyroquill.app.data.AppSettings
 import com.pyroquill.app.data.BillDetailRow
 import com.pyroquill.app.data.BillProfiles
+import com.pyroquill.app.data.ParseMode
 import com.pyroquill.app.data.ReceiptRecord
 import com.pyroquill.app.data.ReceiptType
 import com.pyroquill.app.data.ThemeMode
 import com.pyroquill.app.ocr.DeepSeekReceiptParser
 import com.pyroquill.app.ocr.MlKitOcrEngine
+import com.pyroquill.app.ocr.OfflineReceiptParser
 import com.pyroquill.app.ocr.ParsedReceiptResult
 import com.pyroquill.app.ocr.ScanMode
 import com.pyroquill.app.printer.BitmapReceiptRenderer
@@ -22,13 +24,14 @@ import com.pyroquill.app.printer.BluetoothPrinterManager
 import com.pyroquill.app.printer.PairedPrinterDevice
 import com.pyroquill.app.printer.PrinterStatus
 import com.pyroquill.app.printer.ReceiptTemplates
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,6 +61,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AppRepository(application)
     private val ocrEngine = MlKitOcrEngine(application)
     private val aiParser = DeepSeekReceiptParser()
+    private val offlineParser = OfflineReceiptParser()
     val printerManager = BluetoothPrinterManager(application)
 
     private val _settings = MutableStateFlow(AppSettings())
@@ -95,18 +99,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _testConnectionResult = MutableStateFlow<String?>(null)
     val testConnectionResult: StateFlow<String?> = _testConnectionResult.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages: Flow<String> = _messages.receiveAsFlow()
+
+    private val settingsReady = CompletableDeferred<Unit>()
+    private var scanJob: Job? = null
 
     init {
         viewModelScope.launch {
-            val startMs = System.currentTimeMillis()
-            val loadedSettings = repository.loadSettings()
-            val loadedHistory = repository.loadHistory()
-            _settings.value = loadedSettings
-            _history.value = loadedHistory
-            val remaining = 450L - (System.currentTimeMillis() - startMs)
-            if (remaining > 0) delay(remaining)
+            val loadedSettings = try {
+                val settings = repository.loadSettings()
+                val history = repository.loadHistory()
+                _settings.value = settings
+                _history.value = history
+                settings
+            } finally {
+                settingsReady.complete(Unit)
+            }
             _isInitialLoading.value = false
 
             if (loadedSettings.printerMac.isNotBlank() &&
@@ -167,14 +176,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun processImageUri(uri: Uri, mode: ScanMode) {
-        val currentSettings = _settings.value
-        if (currentSettings.apiKey.isBlank()) {
-            emitMessage("API Key DeepSeek belum diisi. Masukkan API Key di Pengaturan.")
-            selectTab(AppTab.SETTINGS)
-            return
-        }
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
+            // Saat app baru dibuka lewat Share, pengaturan mungkin belum selesai dimuat.
+            settingsReady.await()
+            val currentSettings = _settings.value
+            if (currentSettings.parseMode == ParseMode.AI_ONLY && currentSettings.apiKey.isBlank()) {
+                _isInitialLoading.value = false
+                emitMessage("API Key DeepSeek belum diisi. Masukkan API Key di Pengaturan.")
+                selectTab(AppTab.SETTINGS)
+                return@launch
+            }
 
-        viewModelScope.launch {
+            // Pastikan user berada di Beranda agar dialog loading & hasil auto-detect selalu terlihat.
+            _editingReceipt.value = null
+            _currentTab.value = AppTab.HOME
+            _autoConfirmState.value = null
+            _isInitialLoading.value = false
+
             _loadingState.value = ScanLoadingState(
                 active = true,
                 title = "Membaca Gambar...",
@@ -194,16 +213,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            _loadingState.value = ScanLoadingState(
-                active = true,
-                title = if (mode == ScanMode.AUTO) "Mendeteksi Jenis Struk..." else "Menganalisa Struk...",
-                description = "Memproses data transaksi dengan DeepSeek AI"
-            )
-
-            val aiRes = aiParser.parseOcrText(ocrText, mode, currentSettings)
+            val parseRes = parseOcrWithMode(ocrText, mode, currentSettings)
             _loadingState.value = ScanLoadingState()
 
-            aiRes.onSuccess { parsed ->
+            parseRes.onSuccess { parsed ->
                 if (mode == ScanMode.AUTO) {
                     _autoConfirmState.value = AutoConfirmDialogState(
                         ocrText = ocrText,
@@ -220,9 +233,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         result = null,
                         showTypePicker = true
                     )
-                    emitMessage(err.message ?: "AI ragu mendeteksi struk, pilih jenis manual.")
+                    emitMessage(err.message ?: "Gagal mendeteksi struk otomatis, pilih jenis manual.")
                 } else {
-                    emitMessage(err.message ?: "Gagal menganalisa struk dengan AI.")
+                    emitMessage(err.message ?: "Gagal menganalisa struk.")
+                }
+            }
+        }
+    }
+
+    private suspend fun parseOcrWithMode(
+        ocrText: String,
+        mode: ScanMode,
+        currentSettings: AppSettings,
+        isReprocess: Boolean = false
+    ): Result<ParsedReceiptResult> {
+        val baseTitle = when {
+            isReprocess -> "Memproses Ulang..."
+            mode == ScanMode.AUTO -> "Mendeteksi Jenis Struk..."
+            else -> "Menganalisa Struk..."
+        }
+        val offlineDesc = if (isReprocess) {
+            "Membaca ulang secara lokal (Offline)"
+        } else {
+            "Memproses data transaksi secara lokal di perangkat"
+        }
+        val aiDesc = if (isReprocess) {
+            "Membaca ulang dengan DeepSeek AI"
+        } else {
+            "Memproses data transaksi dengan DeepSeek AI"
+        }
+
+        return when (currentSettings.parseMode) {
+            ParseMode.OFFLINE -> {
+                _loadingState.value = ScanLoadingState(
+                    active = true,
+                    title = if (isReprocess) baseTitle else "Menganalisa Offline...",
+                    description = offlineDesc
+                )
+                offlineParser.parseOcrText(ocrText, mode, currentSettings)
+            }
+            ParseMode.AI_ONLY -> {
+                _loadingState.value = ScanLoadingState(
+                    active = true,
+                    title = baseTitle,
+                    description = aiDesc
+                )
+                aiParser.parseOcrText(ocrText, mode, currentSettings)
+            }
+            ParseMode.HYBRID -> {
+                if (currentSettings.apiKey.isBlank()) {
+                    _loadingState.value = ScanLoadingState(
+                        active = true,
+                        title = if (isReprocess) baseTitle else "Menganalisa Offline...",
+                        description = offlineDesc
+                    )
+                    offlineParser.parseOcrText(ocrText, mode, currentSettings)
+                } else {
+                    _loadingState.value = ScanLoadingState(
+                        active = true,
+                        title = baseTitle,
+                        description = aiDesc
+                    )
+                    val aiRes = aiParser.parseOcrText(ocrText, mode, currentSettings)
+                    if (aiRes.isSuccess) {
+                        aiRes
+                    } else {
+                        val fallbackRes = offlineParser.parseOcrText(ocrText, mode, currentSettings)
+                        if (fallbackRes.isSuccess) {
+                            emitMessage("AI tidak terjangkau, menggunakan parser Offline.")
+                            fallbackRes
+                        } else {
+                            aiRes
+                        }
+                    }
                 }
             }
         }
@@ -269,15 +352,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentSettings = _settings.value
         _autoConfirmState.value = null
         viewModelScope.launch {
-            _loadingState.value = ScanLoadingState(
-                active = true,
-                title = "Memproses Ulang...",
-                description = "Membaca ulang sebagai ${com.pyroquill.app.ui.components.receiptTypeLabel(type)}"
-            )
-            val res = aiParser.parseOcrText(
+            val res = parseOcrWithMode(
                 ocrText = current.ocrText,
                 mode = ScanMode.fromReceiptType(type),
-                settings = currentSettings
+                currentSettings = currentSettings,
+                isReprocess = true
             )
             _loadingState.value = ScanLoadingState()
             res.onSuccess { parsed ->
@@ -554,6 +633,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setParseMode(mode: ParseMode) {
+        val updated = _settings.value.copy(parseMode = mode)
+        _settings.value = updated
+        viewModelScope.launch {
+            repository.saveSettings(updated)
+        }
+    }
+
     fun toggleDarkMode(currentlyDark: Boolean) {
         setThemeMode(if (currentlyDark) ThemeMode.LIGHT else ThemeMode.DARK)
     }
@@ -600,6 +687,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun emitMessage(msg: String) {
-        _messages.tryEmit(msg)
+        _messages.trySend(msg)
     }
 }

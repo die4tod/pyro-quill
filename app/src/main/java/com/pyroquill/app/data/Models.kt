@@ -23,6 +23,13 @@ enum class ThemeMode {
 }
 
 @Serializable
+enum class ParseMode {
+    HYBRID,
+    OFFLINE,
+    AI_ONLY
+}
+
+@Serializable
 data class AdminRule(
     val min: Long = 0L,
     val max: Long? = null,
@@ -115,6 +122,7 @@ data class AppSettings(
     val apiKey: String = "",
     val apiBaseUrl: String = "https://api.deepseek.com",
     val apiModel: String = "deepseek-chat",
+    val parseMode: ParseMode = ParseMode.HYBRID,
     val storeName: String = "PYRO QUILL CELL",
     val storeAddress: String = "",
     val storeFooter: String = "TERIMA KASIH",
