@@ -9,8 +9,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 
-class AppRepository(context: Context) {
-    private val appDir = context.filesDir
+class AppRepository internal constructor(private val appDir: File) {
+    constructor(context: Context) : this(context.filesDir)
+
     private val settingsFile = File(appDir, "settings.json")
     private val historyFile = File(appDir, "history.json")
     private val mutex = Mutex()
@@ -48,9 +49,15 @@ class AppRepository(context: Context) {
     suspend fun upsertHistory(record: ReceiptRecord): List<ReceiptRecord> = mutex.withLock {
         withContext(Dispatchers.IO) {
             val current = if (historyFile.exists()) {
-                runCatching {
+                val decoded = runCatching {
                     json.decodeFromString<List<ReceiptRecord>>(historyFile.readText())
-                }.getOrDefault(emptyList())
+                }
+                if (decoded.isFailure) {
+                    backupCorruptHistory()
+                    emptyList()
+                } else {
+                    decoded.getOrThrow()
+                }
             } else {
                 emptyList()
             }
@@ -66,15 +73,27 @@ class AppRepository(context: Context) {
     suspend fun deleteHistory(id: String): List<ReceiptRecord> = mutex.withLock {
         withContext(Dispatchers.IO) {
             val current = if (historyFile.exists()) {
-                runCatching {
+                val decoded = runCatching {
                     json.decodeFromString<List<ReceiptRecord>>(historyFile.readText())
-                }.getOrDefault(emptyList())
+                }
+                if (decoded.isFailure) {
+                    // Jangan timpa history.json yang gagal dibaca agar data lama tidak hilang.
+                    return@withContext emptyList()
+                }
+                decoded.getOrThrow()
             } else {
                 emptyList()
             }
             val updated = current.filterNot { it.id == id }
             writeAtomic(historyFile, json.encodeToString(updated))
             updated
+        }
+    }
+
+    private fun backupCorruptHistory() {
+        runCatching {
+            val backup = File(appDir, "history.json.corrupt.${System.currentTimeMillis()}")
+            historyFile.copyTo(backup, overwrite = true)
         }
     }
 

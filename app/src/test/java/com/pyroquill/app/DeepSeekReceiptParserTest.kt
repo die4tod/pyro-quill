@@ -210,4 +210,15 @@ class DeepSeekReceiptParserTest {
         assertEquals("stop", stopCompletion?.finishReason)
         assertEquals("""{"tipe_struk":"trf","amount":10000}""", stopCompletion?.content)
     }
+
+    @Test
+    fun parseJsonResponse_handlesSingleDecimalFloatAmounts() {
+        val floatJson = """{"tipe_struk":"trf","confident":true,"amount":150000.0,"r_bank":"BCA","r_name":"BUDI"}"""
+        val floatParsed = DeepSeekReceiptParser.parseJsonResponse(floatJson, ReceiptType.TRF)
+        assertEquals(150_000L, floatParsed.record.amount)
+
+        val strFloatJson = """{"tipe_struk":"trf","confident":true,"amount":"150000.0","r_bank":"BCA","r_name":"BUDI"}"""
+        val strFloatParsed = DeepSeekReceiptParser.parseJsonResponse(strFloatJson, ReceiptType.TRF)
+        assertEquals(150_000L, strFloatParsed.record.amount)
+    }
 }

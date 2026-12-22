@@ -313,6 +313,25 @@ class OfflineReceiptParserTest {
     }
 
     @Test
+    fun parseUnformattedAndFormattedRupiahAmounts_areNotTruncated() {
+        val cases = listOf(
+            "Nominal: Rp150000" to 150_000L,
+            "Nominal: Rp 1500000" to 1_500_000L,
+            "Nominal: Rp150000,00" to 150_000L,
+            "Nominal: Rp 1.500.000" to 1_500_000L
+        )
+        for ((amountLine, expected) in cases) {
+            val ocr = """
+                Transfer Berhasil
+                Bank Tujuan: BCA
+                $amountLine
+            """.trimIndent()
+            val result = parser.parseOcrText(ocr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+            assertEquals("Failed for '$amountLine'", expected, result.record.amount)
+        }
+    }
+
+    @Test
     fun parseAmbiguousText_returnsNotConfidentAndSupportsForcedMode() {
         val ocr = """
             Pembayaran Sukses

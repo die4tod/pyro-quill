@@ -979,7 +979,7 @@ class OfflineReceiptParser {
         val match = RUPIAH_VALUE_REGEX.find(raw) ?: return null
         val numPart = match.groupValues[1].trim()
         if (numPart.isEmpty()) return null
-        val normalized = numPart.replace(Regex("[.,]\\d{2}$"), "")
+        val normalized = numPart.replace(Regex("[.,]\\d{1,2}$"), "")
         val digits = normalized.filter { it.isDigit() }
         return digits.toLongOrNull()
     }
@@ -1000,7 +1000,10 @@ class OfflineReceiptParser {
             "\\b(\\d{1,2})\\s+(Jan(?:uari)?|Feb(?:ruari)?|Mar(?:et)?|Apr(?:il)?|Mei|May|Jun(?:i)?|Jul(?:i)?|Agu(?:stus)?|Aug(?:ust)?|Sep(?:tember)?|Okt(?:ober)?|Oct(?:ober)?|Nov(?:ember)?|Des(?:ember)?|Dec(?:ember)?)\\s+(\\d{2,4})(?:[\\s,•·-]+(\\d{1,2}[:.]\\d{2}(?:[:.]\\d{2})?))?",
             RegexOption.IGNORE_CASE
         )
-        private val RUPIAH_VALUE_REGEX = Regex("(?:RP|IDR)?\\.?\\s*(\\d{1,3}(?:[.,]\\d{3})*(?:[.,]\\d{2})?|\\d+)", RegexOption.IGNORE_CASE)
+        private val RUPIAH_VALUE_REGEX = Regex(
+            "(?:RP|IDR)?\\.?\\s*(\\d{1,3}(?:[.,]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)",
+            RegexOption.IGNORE_CASE
+        )
         private val MASKED_ACCOUNT_REGEX = Regex("((?:[*•·xX][*•·xX\\sA-Za-z+._-]{0,14}?\\d{3,6})|(?:\\d{2,6}[*•·xX]{2,}[*•·xX\\s\\d]{2,}))")
         private val ACCOUNT_TOKEN_REGEX = Regex("([*•xX]{2,}[\\d*•xX -]{2,}|\\d[\\d -]{5,}\\d)")
 

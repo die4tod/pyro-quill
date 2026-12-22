@@ -528,12 +528,17 @@ class DeepSeekReceiptParser(
 
         private fun JsonElement.asRupiahLong(): Long? {
             if (this is JsonNull) return null
-            val raw = (this as? JsonPrimitive)?.content?.trim() ?: return null
+            val primitive = this as? JsonPrimitive ?: return null
+            val raw = primitive.content.trim()
             if (raw.isEmpty()) return null
-            // Strip decimal fraction such as .00 or ,00 when numeric
+            if (!primitive.isString) {
+                raw.toLongOrNull()?.let { return it }
+                raw.toBigDecimalOrNull()?.let { return it.toLong() }
+            }
+            // Strip currency prefix and decimal fraction such as .0, .00, or ,00
             val normalized = raw
-                .replace(Regex("(?i)rp\\s*"), "")
-                .replace(Regex("[.,]00$"), "")
+                .replace(Regex("(?i)(?:rp|idr)\\.?\\s*"), "")
+                .replace(Regex("[.,]\\d{1,2}$"), "")
             val digits = normalized.filter { it.isDigit() }
             return digits.toLongOrNull()
         }
