@@ -122,6 +122,13 @@ object BitmapReceiptRenderer {
                 textSize = bigSize
             }
 
+            val contentWidth = normalPaint.measureText("M".repeat(ReceiptEngine.WIDTH))
+            val contentLeft = ((paperWidth - contentWidth) / 2f).coerceAtLeast(padX)
+            val bigSampleWidth = bigPaint.measureText("M".repeat(ReceiptEngine.WIDTH / 2))
+            if (bigSampleWidth > contentWidth && bigSampleWidth > 0f) {
+                bigPaint.textSize = bigSize * (contentWidth / bigSampleWidth)
+            }
+
             val logoBmp = decodeLogoBitmap(logoBase64, logoWidthPercent)?.let {
                 val shareTargetW = (((paperWidth - padX * 2) * logoWidthPercent.coerceIn(30, 100)) / 100f).roundToInt()
                 scaleToWidth(it, shareTargetW)
@@ -167,7 +174,13 @@ object BitmapReceiptRenderer {
                 }
                 val step = if (line.doubleSize) bigLineHeight else normalLineHeight
                 val baseline = y + (step * 0.72f)
-                canvas.drawText(line.plainText(), padX, baseline, paint)
+                if (line.centered) {
+                    paint.textAlign = Paint.Align.CENTER
+                    canvas.drawText(line.plainText().trim(), paperWidth / 2f, baseline, paint)
+                } else {
+                    paint.textAlign = Paint.Align.LEFT
+                    canvas.drawText(line.plainText(), contentLeft, baseline, paint)
+                }
                 y += step
             }
 

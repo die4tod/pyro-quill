@@ -20,7 +20,8 @@ data class ReceiptLine(
     val segments: List<ReceiptSegment> = emptyList(),
     val bold: Boolean = false,
     val doubleSize: Boolean = false,
-    val feedLines: Int = 0
+    val feedLines: Int = 0,
+    val centered: Boolean = false
 ) {
     val isFeed: Boolean get() = feedLines > 0
     fun plainText(): String = segments.joinToString("") { it.text }.trimEnd()
@@ -106,9 +107,17 @@ class ReceiptBuilder(val width: Int = ReceiptEngine.WIDTH) {
     fun pushLine(
         segments: List<ReceiptSegment>,
         bold: Boolean = false,
-        doubleSize: Boolean = false
+        doubleSize: Boolean = false,
+        centered: Boolean = false
     ): ReceiptBuilder {
-        mutableLines.add(ReceiptLine(segments = segments, bold = bold, doubleSize = doubleSize))
+        mutableLines.add(
+            ReceiptLine(
+                segments = segments,
+                bold = bold,
+                doubleSize = doubleSize,
+                centered = centered
+            )
+        )
         return this
     }
 
@@ -138,7 +147,7 @@ class ReceiptBuilder(val width: Int = ReceiptEngine.WIDTH) {
                 if (pad > 0) add(ReceiptSegment(" ".repeat(pad)))
                 add(ReceiptSegment(line, editKey, editLabel, isNumeric))
             }
-            pushLine(segs, bold = bold, doubleSize = doubleSize)
+            pushLine(segs, bold = bold, doubleSize = doubleSize, centered = true)
         }
         return this
     }
@@ -154,6 +163,43 @@ class ReceiptBuilder(val width: Int = ReceiptEngine.WIDTH) {
         val clean = ReceiptEngine.cleanAscii(text, keepCase)
         for (line in ReceiptEngine.wrapText(clean, width)) {
             pushLine(listOf(ReceiptSegment(line, editKey, editLabel, isNumeric)), bold = bold)
+        }
+        return this
+    }
+
+    fun prefixedValue(
+        prefix: String,
+        value: String?,
+        editKey: String,
+        editLabel: String,
+        bold: Boolean = false,
+        doubleSize: Boolean = false,
+        keepCase: Boolean = false,
+        isNumeric: Boolean = false,
+        centered: Boolean = false
+    ): ReceiptBuilder {
+        val effectiveWidth = if (doubleSize) width / 2 else width
+        val cleanPrefix = ReceiptEngine.cleanAscii(prefix, keepCase)
+        val cleanVal = ReceiptEngine.cleanAscii(value, keepCase).ifEmpty { "-" }
+        val sep = if (prefix.endsWith(" ") && cleanPrefix.isNotEmpty()) " " else ""
+        val fullPrefix = cleanPrefix + sep
+        val fullText = fullPrefix + cleanVal
+        ReceiptEngine.wrapText(fullText, effectiveWidth).forEachIndexed { idx, line ->
+            val segs = buildList {
+                if (centered) {
+                    val pad = ((effectiveWidth - line.length) / 2).coerceAtLeast(0)
+                    if (pad > 0) add(ReceiptSegment(" ".repeat(pad)))
+                }
+                if (idx == 0 && line.startsWith(fullPrefix) && line.length > fullPrefix.length) {
+                    add(ReceiptSegment(fullPrefix))
+                    add(ReceiptSegment(line.removePrefix(fullPrefix), editKey, editLabel, isNumeric))
+                } else if (idx == 0 && line == cleanPrefix) {
+                    add(ReceiptSegment(line))
+                } else {
+                    add(ReceiptSegment(line, editKey, editLabel, isNumeric))
+                }
+            }
+            pushLine(segs, bold = bold, doubleSize = doubleSize, centered = centered)
         }
         return this
     }
@@ -310,6 +356,8 @@ class ReceiptBuilder(val width: Int = ReceiptEngine.WIDTH) {
 
 object ReceiptTemplates {
 
+    private val EWALLET_NAMES = setOf("DANA", "OVO", "GOPAY", "SHOPEEPAY", "LINKAJA")
+
     fun build(record: ReceiptRecord, settings: AppSettings): ReceiptBuilder {
         val builder = ReceiptBuilder(ReceiptEngine.WIDTH)
         val store = record.storeName.ifBlank { settings.storeName }.ifBlank { "PYRO QUILL CELL" }
@@ -455,7 +503,12 @@ object ReceiptTemplates {
                 rb.left(d.date, editKey = "date", editLabel = "TANGGAL & WAKTU")
                 rb.kv("NO REF", dispRef, labelWidth = 12, editKey = "ref", editLabel = "NO REF")
                 rb.feed(1)
-                rb.kv("TRANSAKSI", "TRANSFER BANK", labelWidth = 12)
+                val transactionLabel = if (ReceiptEngine.cleanAscii(d.recipientBank) in EWALLET_NAMES) {
+                    "TRANSFER E-WALLET"
+                } else {
+                    "TRANSFER BANK"
+                }
+                rb.kv("TRANSAKSI", transactionLabel, labelWidth = 12)
                 rb.kv("BANK TUJUAN", d.recipientBank, labelWidth = 12, editKey = "recipientBank", editLabel = "BANK TUJUAN")
                 rb.kv("NO REKENING", d.recipientAccount, labelWidth = 12, editKey = "recipientAccount", editLabel = "NO REKENING")
                 rb.kv("PENERIMA", d.recipientName, labelWidth = 12, editKey = "recipientName", editLabel = "NAMA PENERIMA")
@@ -495,7 +548,7 @@ object ReceiptTemplates {
                 if (s.showAdminFee) rb.money("ADMIN", d.adminFee, editKey = "adminFee", editLabel = "ADMIN")
                 rb.sep('-')
                 rb.lr("TOTAL", totalStr, bold = true)
-                rb.left("REF: $dispRef", editKey = "ref", editLabel = "REF")
+                rb.prefixedValue("REF: ", dispRef, editKey = "ref", editLabel = "REF")
                 rb.sep('-')
             }
         }
@@ -570,7 +623,7 @@ object ReceiptTemplates {
                 if (s.showAdminFee) rb.money("ADMIN", d.adminFee, editKey = "adminFee", editLabel = "ADMIN")
                 rb.sep('-')
                 rb.lr("TOTAL", totalStr, bold = true)
-                rb.left("SN: $dispRef", editKey = "ref", editLabel = "SN")
+                rb.prefixedValue("SN: ", dispRef, editKey = "ref", editLabel = "SN")
             }
             3 -> {
                 rb.sep('=')
@@ -617,7 +670,7 @@ object ReceiptTemplates {
                 rb.kv("KWH", d.kwh, labelWidth = 9, editKey = "kwh", editLabel = "JML KWH")
                 rb.sep('-')
                 rb.lr("TOTAL", totalStr, bold = true)
-                rb.left("REF: $dispRef", editKey = "ref", editLabel = "REF")
+                rb.prefixedValue("REF: ", dispRef, editKey = "ref", editLabel = "REF")
             }
             else -> {
                 rb.feed(1)
@@ -630,7 +683,7 @@ object ReceiptTemplates {
                 if (hasValue(d.kwh)) rb.center("${d.kwh} KWH", editKey = "kwh", editLabel = "JML KWH")
                 rb.center(totalStr, bold = true)
                 rb.center(d.date, editKey = "date", editLabel = "TANGGAL & WAKTU")
-                rb.center("REF $dispRef", editKey = "ref", editLabel = "REF")
+                rb.prefixedValue("REF ", dispRef, editKey = "ref", editLabel = "REF", centered = true)
             }
         }
         rb.footer(footerText)
@@ -697,7 +750,7 @@ object ReceiptTemplates {
                 addCostLines("TAGIHAN")
                 rb.sep('-')
                 rb.lr("TOTAL", totalStr, bold = true)
-                rb.left("SN: $dispRef", editKey = "ref", editLabel = "SN")
+                rb.prefixedValue("SN: ", dispRef, editKey = "ref", editLabel = "SN")
             }
             3 -> {
                 rb.sep('=')
@@ -733,7 +786,7 @@ object ReceiptTemplates {
                 rb.sep('-')
                 if (s.showAdminFee) rb.money("ADMIN", d.adminFee, editKey = "adminFee", editLabel = "ADMIN")
                 rb.lr("TOTAL", totalStr, bold = true)
-                rb.left("REF: $dispRef", editKey = "ref", editLabel = "REF")
+                rb.prefixedValue("REF: ", dispRef, editKey = "ref", editLabel = "REF")
             }
             else -> {
                 rb.feed(1)
@@ -749,7 +802,7 @@ object ReceiptTemplates {
                 rb.center(totalStr, bold = true, doubleSize = true)
                 rb.feed(1)
                 rb.center(d.date, editKey = "date", editLabel = "TANGGAL & WAKTU")
-                rb.center("REF $dispRef", editKey = "ref", editLabel = "REF")
+                rb.prefixedValue("REF ", dispRef, editKey = "ref", editLabel = "REF", centered = true)
             }
         }
         rb.footer(footerText)

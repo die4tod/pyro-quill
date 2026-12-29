@@ -52,8 +52,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -102,6 +105,43 @@ fun PreviewScreen(
     }
     val logoBitmap = remember(settings.logoBase64, settings.logoWidthPercent) {
         BitmapReceiptRenderer.decodeLogoBitmap(settings.logoBase64, settings.logoWidthPercent)
+    }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val receiptWidthDp = remember(textMeasurer, density) {
+        val normalSample = "M".repeat(ReceiptEngine.WIDTH)
+        val doubleSample = "M".repeat(ReceiptEngine.WIDTH / 2)
+        val normalW = textMeasurer.measure(
+            text = normalSample,
+            style = TextStyle(
+                fontFamily = ReceiptMonoFamily,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Normal
+            ),
+            softWrap = false,
+            maxLines = 1
+        ).size.width
+        val boldW = textMeasurer.measure(
+            text = normalSample,
+            style = TextStyle(
+                fontFamily = ReceiptMonoFamily,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            softWrap = false,
+            maxLines = 1
+        ).size.width
+        val doubleW = textMeasurer.measure(
+            text = doubleSample,
+            style = TextStyle(
+                fontFamily = ReceiptMonoFamily,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            softWrap = false,
+            maxLines = 1
+        ).size.width
+        with(density) { maxOf(normalW, boldW, doubleW).toDp() }
     }
 
     var inlineTarget by remember { mutableStateOf<InlineEditTarget?>(null) }
@@ -184,13 +224,25 @@ fun PreviewScreen(
                         )
                     }
 
-                    Column(horizontalAlignment = Alignment.Start) {
+                    Column(
+                        modifier = Modifier.width(receiptWidthDp),
+                        horizontalAlignment = Alignment.Start
+                    ) {
                         lines.forEach { line ->
                             if (line.isFeed) {
                                 Spacer(modifier = Modifier.height((16 * line.feedLines).dp))
                             } else {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    line.segments.forEach { seg ->
+                                val displaySegments = if (line.centered) {
+                                    line.segments.dropWhile { it.editKey == null && it.text.isBlank() }
+                                } else {
+                                    line.segments
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = if (line.centered) Arrangement.Center else Arrangement.Start,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    displaySegments.forEach { seg ->
                                         val editKey = seg.editKey
                                         val isEditable = editKey != null
                                         Text(
