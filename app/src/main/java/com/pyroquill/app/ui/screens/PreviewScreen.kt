@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -202,6 +203,54 @@ fun PreviewScreen(
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val warningMessage = when {
+                record.type == ReceiptType.PLN && record.token.length < 20 -> {
+                    if (record.token.isEmpty()) {
+                        "Token 20 digit belum terbaca — ketuk baris token untuk mengisi."
+                    } else {
+                        "Token baru terbaca ${record.token.length}/20 digit (kemungkinan terpotong/tertumpuk di struk sumber) — ketuk token untuk melengkapi."
+                    }
+                }
+                record.type == ReceiptType.TAGIHAN && BillProfiles.isMobilePrepaid(record.billCategory) -> {
+                    val digits = record.customerNo.filter { it.isDigit() }
+                    if (digits.length in 1..9 && !record.customerNo.contains('*')) {
+                        "Nomor HP baru ${digits.length} digit (kemungkinan terpotong di struk sumber) — ketuk ${record.customerNo} untuk melengkapi."
+                    } else {
+                        null
+                    }
+                }
+                else -> null
+            }
+
+            if (warningMessage != null) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    colors = CardDefaults.cardColors(containerColor = PyroColors.WarningBg),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = PyroColors.Warning,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = warningMessage,
+                            fontSize = 12.sp,
+                            color = PyroColors.TextMain,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            }
+
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color.White),
                 shape = RoundedCornerShape(8.dp),

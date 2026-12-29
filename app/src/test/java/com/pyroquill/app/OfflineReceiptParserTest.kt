@@ -677,4 +677,98 @@ class OfflineReceiptParserTest {
         assertEquals("PULSA", tselResult.record.billCategory)
         assertEquals("TELKOMSEL", tselResult.record.serviceName)
     }
+
+    @Test
+    fun parseDanaTokenListrik_extractsTokenMeterNameKwhAndRef() {
+        val ocr = """
+            DANA
+            14 Oct 2026 · 21:32
+            DANA ID 0857····7870
+            Transaction success!
+            Token Listrik 20Rb 45027294680 PARNO
+            Token Number
+            7300 0118 9068 2227
+            1558
+            kWh Amount : 14,1
+            Input the numbers to the electric meter.
+            Total Payment Rp21.500
+            Payment Method DANA Balance
+            (SmartPay)
+            Order Detail Success
+            Transaction Detail
+            Group Transaction ID ··· 6327
+            Token Listrik 20Rb
+            Transaction ID 202610141112128001001
+            66482958616328
+            Merchant Order ID 202610141113000002001
+            66003131455749
+            Secured by DANA PROTECTION
+        """.trimIndent()
+
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+
+        assertEquals(ReceiptType.PLN, result.detectedType)
+        assertTrue(result.confident)
+        assertEquals("73000118906822271558", result.record.token)
+        assertEquals("45027294680", result.record.meterNo)
+        assertEquals("PARNO", result.record.customerName)
+        assertEquals("14.1", result.record.kwh)
+        assertEquals(21_500L, result.record.amount)
+        assertEquals("20261014111212800100166482958616328", result.record.ref)
+    }
+
+    @Test
+    fun parseDanaTokenListrik_handlesOverlappedTokenAndKwhLine() {
+        val ocr = """
+            DANA
+            14 Oct 2026 · 21:32
+            DANA ID 0857····7870
+            Transaction success!
+            Token Listrik 20Rb 45027294680 PARNO
+            Token Number
+            7300 0118 9068 2227
+            1558mount : 14,1
+            Input the numbers to the electric meter.
+            Total Payment Rp21.500
+            Payment Method DANA Balance
+            Order Detail Success
+        """.trimIndent()
+
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+
+        assertEquals(ReceiptType.PLN, result.detectedType)
+        assertTrue(result.confident)
+        assertEquals("73000118906822271558", result.record.token)
+        assertEquals("14.1", result.record.kwh)
+        assertEquals("45027294680", result.record.meterNo)
+        assertEquals("PARNO", result.record.customerName)
+    }
+
+    @Test
+    fun parseDanaTokenListrik_handlesOccludedLast4DigitsWithoutMisclassifyingAsTransfer() {
+        val ocr = """
+            DANA
+            14 Oct 2026 · 21:32
+            DANA ID 0857····7870
+            Transaction success!
+            Token Listrik 20Rb 45027294680 PARNO
+            Token Number
+            7300 0118 9068 2227
+            mount : 14,1
+            Input the numbers to the electric meter.
+            Total Payment Rp21.500
+            Payment Method DANA Balance
+            Order Detail Success
+        """.trimIndent()
+
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+
+        assertEquals(ReceiptType.PLN, result.detectedType)
+        assertTrue(result.confident)
+        assertEquals("7300011890682227", result.record.token)
+        assertEquals("14.1", result.record.kwh)
+        assertEquals("45027294680", result.record.meterNo)
+        assertEquals("PARNO", result.record.customerName)
+        assertEquals(21_500L, result.record.amount)
+    }
 }

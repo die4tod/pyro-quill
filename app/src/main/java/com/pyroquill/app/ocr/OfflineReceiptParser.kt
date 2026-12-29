@@ -91,14 +91,19 @@ class OfflineReceiptParser {
 
     private fun detectType(upperFull: String, lines: List<String>): Pair<ReceiptType, Boolean> {
         val tokenFound = extractToken20(lines).isNotEmpty()
+        val tokenPrefix16Found = !tokenFound && extractToken16Prefix(lines).isNotEmpty()
         var plnScore = 0
         var billScore = 0
         var trfScore = 0
 
         if (tokenFound) plnScore += 6
+        if (tokenPrefix16Found) plnScore += 4
         if (upperFull.contains("STROOM")) plnScore += 3
         if (upperFull.contains("TOKEN")) plnScore += 3
         if (upperFull.contains("KWH")) plnScore += 3
+        if (upperFull.contains("TOKEN LISTRIK") || upperFull.contains("TOKEN PLN")) plnScore += 5
+        if (upperFull.contains("TOKEN NUMBER") || upperFull.contains("NOMOR TOKEN") || upperFull.contains("KODE TOKEN")) plnScore += 4
+        if (upperFull.contains("ELECTRIC METER") || upperFull.contains("METERAN LISTRIK") || upperFull.contains("KWH AMOUNT")) plnScore += 4
         if (upperFull.contains("PLN PRABAYAR") || upperFull.contains("LISTRIK PRABAYAR")) plnScore += 4
         if (upperFull.contains("NO. METER") || upperFull.contains("NO METER") || upperFull.contains("NOMOR METER")) plnScore += 3
         if (upperFull.contains("TARIF/DAYA") || upperFull.contains("TARIF / DAYA")) plnScore += 1
@@ -131,7 +136,7 @@ class OfflineReceiptParser {
         if (hasDataKw) billScore += 6
         if (hasPulsaKw) billScore += 5
         if (hasMobileProductLine && !hasDataQuota && !hasDataKw && !hasPulsaKw) billScore += 4
-        if (tokenFound) billScore -= 4
+        if (tokenFound || tokenPrefix16Found) billScore -= 4
 
         val strongTrfKeywords = listOf(
             "TRANSFER", "KIRIM UANG", "KIRIM KE", "PENERIMA", "REKENING TUJUAN",
@@ -155,7 +160,7 @@ class OfflineReceiptParser {
         ) {
             trfScore += 3
         }
-        if (hasStrongTrfKeyword || (!hasDataQuota && !hasDataKw && !hasPulsaKw && billScore < 4)) {
+        if (hasStrongTrfKeyword || (!hasDataQuota && !hasDataKw && !hasPulsaKw && billScore < 4 && plnScore < 4)) {
             val genericScore = genericPaymentKeywords.count { upperFull.contains(it) }.coerceAtMost(3)
             trfScore += genericScore
             if (detectBankName(upperFull).isNotEmpty()) trfScore += 2
@@ -342,26 +347,33 @@ class OfflineReceiptParser {
         amount: Long,
         adminFee: Long
     ): ReceiptRecord {
-        val token = extractToken20(lines)
-        val idPel = extractLabeledValue(
+        val token = extractToken20(lines).ifEmpty { extractToken16Prefix(lines) }
+        val summaryMatch = lines.firstNotNullOfOrNull { DANA_TOKEN_SUMMARY_REGEX.find(it) }
+        val summaryMeter = summaryMatch?.groupValues?.getOrNull(1).orEmpty()
+        val summaryName = summaryMatch?.groupValues?.getOrNull(2)?.let { sanitizePersonName(it) }.orEmpty()
+
+        val labeledIdPel = extractLabeledValue(
             lines,
             listOf(
                 "ID PELANGGAN", "ID. PELANGGAN", "IDPEL", "ID PEL",
                 "CUSTOMER NUMBER", "CUSTOMER NO.", "CUSTOMER NO", "CUSTOMER ID"
             )
         ).filter { it.isDigit() }
-        val meterNo = extractLabeledValue(
+        val idPel = labeledIdPel.ifEmpty { if (summaryMeter.length == 12) summaryMeter else "" }
+        val labeledMeterNo = extractLabeledValue(
             lines,
             listOf(
                 "NO. METER", "NO METER", "NOMOR METER", "NO METER/IDPEL",
                 "METER NO.", "METER NO", "METER NUMBER"
             )
-        ).filter { it.isDigit() }.ifEmpty { idPel }
-        val customerName = extractLabeledValue(
+        ).filter { it.isDigit() }
+        val meterNo = labeledMeterNo.ifEmpty { summaryMeter }.ifEmpty { idPel }
+        val labeledCustomerName = extractLabeledValue(
             lines,
             listOf("NAMA PELANGGAN", "CUSTOMER NAME", "SUBSCRIBER NAME", "NAMA", "NAME"),
             excludeLabels = listOf("NUMBER", "NO", "ID")
         ).let { sanitizePersonName(it) }
+        val customerName = labeledCustomerName.ifEmpty { summaryName }
         val tarifDaya = extractLabeledValue(
             lines,
             listOf(
@@ -705,6 +717,17 @@ class OfflineReceiptParser {
             if (digits.length == 20) return digits
         }
 
+        for (i in lines.indices) {
+            val m16 = TOKEN_16_GROUPED_REGEX.find(lines[i]) ?: continue
+            val first16 = m16.groupValues[1].filter { it.isDigit() }
+            if (first16.length != 16) continue
+            for (offset in 1..2) {
+                val nextLine = lines.getOrNull(i + offset) ?: continue
+                val m4 = TOKEN_CONT_4_REGEX.find(nextLine) ?: continue
+                return first16 + m4.groupValues[1]
+            }
+        }
+
         val labeled = extractLabeledValue(lines, listOf("TOKEN", "STROOM/TOKEN", "STROOM", "NO. TOKEN", "KODE TOKEN"))
         val labeledDigits = labeled.filter { it.isDigit() }
         if (labeledDigits.length == 20) return labeledDigits
@@ -716,11 +739,33 @@ class OfflineReceiptParser {
         return ""
     }
 
+    private fun extractToken16Prefix(lines: List<String>): String {
+        val upperJoined = lines.joinToString("\n").uppercase(Locale.ROOT)
+        val hasPlnContext = listOf("TOKEN", "STROOM", "ELECTRIC METER", "KWH", "PLN").any {
+            upperJoined.contains(it)
+        }
+        if (!hasPlnContext) return ""
+        val match = TOKEN_16_GROUPED_REGEX.find(upperJoined) ?: return ""
+        return match.groupValues[1].filter { it.isDigit() }.takeIf { it.length == 16 }.orEmpty()
+    }
+
     private fun extractKwh(lines: List<String>): String {
-        val labeled = extractLabeledValue(lines, listOf("JML KWH", "JUMLAH KWH", "KWH"))
+        val labeled = extractLabeledValue(lines, listOf("KWH AMOUNT", "JML KWH", "JUMLAH KWH", "KWH"))
         val match = KWH_NUMBER_REGEX.find(labeled)
             ?: KWH_INLINE_REGEX.find(lines.joinToString("\n"))
-        return match?.groupValues?.getOrNull(1)?.replace(',', '.').orEmpty()
+        if (match != null) {
+            return match.groupValues[1].replace(',', '.')
+        }
+        val ignored = listOf("RP", "IDR", "NOMINAL", "TOTAL", "TRANSFER", "PAYMENT", "ADMIN", "BILL")
+        for (line in lines) {
+            val upper = line.uppercase(Locale.ROOT)
+            if (ignored.any { upper.contains(it) }) continue
+            val overlapMatch = KWH_OVERLAP_REGEX.find(line)
+            if (overlapMatch != null) {
+                return overlapMatch.groupValues[1].replace(',', '.')
+            }
+        }
+        return ""
     }
 
     private fun extractDate(lines: List<String>): String? {
@@ -1238,6 +1283,15 @@ class OfflineReceiptParser {
             "^\\s*(?:\\+?62[\\s-]?|0)8\\d(?:[\\s-]?\\d){5,12}\\s*$"
         )
         private val TOKEN_GROUPED_REGEX = Regex("\\b(\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4})\\b")
+        private val TOKEN_16_GROUPED_REGEX = Regex("\\b(\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4})\\b")
+        private val TOKEN_CONT_4_REGEX = Regex("^\\s*(\\d{4})(?!\\d)")
+        private val DANA_TOKEN_SUMMARY_REGEX = Regex(
+            "(?:TOKEN\\s+LISTRIK|PLN\\s+TOKEN|LISTRIK\\s+PRABAYAR|TOKEN\\s+PLN)\\s+(?:\\d+(?:[.,]\\d+)?\\s*(?:RB|K|JT|RIBU|JUTA|000)?\\s+)?(\\d{11,12})(?:\\s+([A-Za-z][A-Za-z .'/-]{1,35}))?",
+            RegexOption.IGNORE_CASE
+        )
+        private val KWH_OVERLAP_REGEX = Regex(
+            "(?i)(?:KWH\\s*AMOUNT|KWH|AMOUNT|MOUNT)\\s*[:=]\\s*(\\d{1,4}[.,]\\d{1,2})(?!\\d)"
+        )
         private val SEND_MONEY_TO_REGEX = Regex(
             "(?:send money|kirim uang)\\s+(?:rp|idr)?\\.?\\s*[\\d.,Il|!i\\]\\[/Oo]+\\s+(?:to|ke)\\s+([A-Za-z][A-Za-z .'-]{1,40}?)\\s*[-–—]\\s*([\\d*•xX]{6,})",
             RegexOption.IGNORE_CASE

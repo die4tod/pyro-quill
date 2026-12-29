@@ -257,6 +257,8 @@ class DeepSeekReceiptParserTest {
         assertTrue(prompt.contains("Total Payment"))
         assertTrue(prompt.contains("PAKET_DATA"))
         assertTrue(prompt.contains("Freedom Internet"))
+        assertTrue(prompt.contains("Token Listrik"))
+        assertTrue(prompt.contains("kWh Amount"))
     }
 
     @Test
