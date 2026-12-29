@@ -453,7 +453,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val idx = key.removePrefix("detail.").toIntOrNull()
                 if (idx != null && idx in current.details.indices) {
                     val mutable = current.details.toMutableList()
-                    mutable[idx] = mutable[idx].copy(value = cleanUpper.take(48))
+                    mutable[idx] = mutable[idx].copy(value = cleanUpper.take(64))
                     current.copy(details = mutable)
                 } else current
             }

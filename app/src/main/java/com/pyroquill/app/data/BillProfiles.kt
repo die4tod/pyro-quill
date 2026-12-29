@@ -107,9 +107,18 @@ object BillProfiles {
             "STRUK PEMBELIAN PULSA / PAKET DATA",
             "PULSA / DATA",
             "NO HP",
-            "PERIODE",
+            "MASA AKTIF",
             "HARGA",
-            listOf("PRODUK", "NOMINAL", "SN")
+            listOf("PRODUK", "PAKET", "NOMINAL", "SN")
+        ),
+        "PAKET_DATA" to BillProfile(
+            "PAKET_DATA",
+            "STRUK PEMBELIAN PAKET DATA",
+            "PAKET DATA",
+            "NO HP",
+            "MASA AKTIF",
+            "HARGA",
+            listOf("PAKET", "PRODUK", "KUOTA", "MASA AKTIF", "NOMINAL", "SN")
         ),
         "EWALLET" to BillProfile(
             "EWALLET",
@@ -221,6 +230,8 @@ object BillProfiles {
         )
     )
 
+    private val TELKOM_WORD_REGEX = Regex("(^|[^A-Z0-9])(?:INDIHOME|TELKOM)([^A-Z0-9]|$)")
+
     private val keywordRules: List<Pair<String, List<String>>> = listOf(
         "PLN_NONTAGLIS" to listOf("NONTAGLIS", "NON TAGLIS"),
         "PLN_PASCA" to listOf("PASCABAYAR", "PLN"),
@@ -228,11 +239,9 @@ object BillProfiles {
         "BPJS_KES" to listOf("BPJS"),
         "PDAM" to listOf("PDAM", "PERUMDA", "AIR MINUM", "PAM "),
         "PGN" to listOf("PGN", "GAS"),
-        "TELKOM" to listOf("INDIHOME", "TELKOM"),
-        "INTERNET" to listOf("BIZNET", "FIRST MEDIA", "MYREPUBLIC", "ICONNET", "CBN", "OXYGEN", "INTERNET"),
-        "TV_KABEL" to listOf("TRANSVISION", "K-VISION", "KVISION", "MNC VISION", "INDOVISION", "NEX PARABOLA", "TV KABEL"),
         "SELULER" to listOf("HALO", "MATRIX", "PRIORITAS", "PASCA"),
-        "PULSA" to listOf("PULSA", "PAKET DATA"),
+        "TV_KABEL" to listOf("TRANSVISION", "K-VISION", "KVISION", "MNC VISION", "INDOVISION", "NEX PARABOLA", "TV KABEL"),
+        "INTERNET" to listOf("BIZNET", "FIRST MEDIA", "MYREPUBLIC", "ICONNET", "CBN", "OXYGEN", "MNC PLAY", "INTERNET BILL", "TAGIHAN INTERNET", "INTERNET"),
         "EWALLET" to listOf("DANA", "OVO", "GOPAY", "SHOPEEPAY", "LINKAJA", "E-TOLL", "ETOLL", "E-MONEY", "EMONEY", "FLAZZ", "BRIZZI", "TAPCASH", "TOP UP", "TOPUP"),
         "GAME" to listOf("VOUCHER", "DIAMOND", "UC ", "STEAM", "GOOGLE PLAY"),
         "PAYLATER" to listOf("KREDIVO", "AKULAKU", "HOME CREDIT", "INDODANA", "PAYLATER", "SPAYLATER"),
@@ -246,6 +255,10 @@ object BillProfiles {
         "ZAKAT" to listOf("ZAKAT", "INFAQ", "INFAK", "SEDEKAH", "DONASI", "BAZNAS")
     )
 
+    fun isMobilePrepaid(category: String?): Boolean {
+        return category?.trim()?.uppercase() in setOf("PAKET_DATA", "PULSA")
+    }
+
     fun get(category: String?): BillProfile {
         val key = category?.trim()?.uppercase().orEmpty()
         return profiles[key] ?: profiles.getValue("LAINNYA")
@@ -253,12 +266,31 @@ object BillProfiles {
 
     fun inferCategory(serviceName: String?, explicitCategory: String? = null): String {
         val explicit = explicitCategory?.trim()?.uppercase().orEmpty()
-        if (explicit in profiles && explicit != "LAINNYA") return explicit
         val haystack = " ${serviceName.orEmpty().uppercase()} "
+        val inferred = inferFromHaystack(haystack)
+
+        if (explicit in profiles && explicit != "LAINNYA") {
+            val shouldOverrideMobile = explicit in setOf("INTERNET", "TELKOM", "EWALLET") &&
+                (inferred == "PAKET_DATA" || (explicit == "TELKOM" && inferred == "PULSA" && haystack.contains("TELKOMSEL")))
+            return if (shouldOverrideMobile) inferred else explicit
+        }
+        return if (inferred != "LAINNYA") inferred else if (explicit in profiles) explicit else "LAINNYA"
+    }
+
+    private fun inferFromHaystack(haystack: String): String {
+        if (listOf("PLN_NONTAGLIS" to listOf("NONTAGLIS", "NON TAGLIS"), "PLN_PASCA" to listOf("PASCABAYAR", "PLN"))
+            .any { (_, keys) -> keys.any { haystack.contains(it) } }
+        ) {
+            return if (haystack.contains("NONTAGLIS") || haystack.contains("NON TAGLIS")) "PLN_NONTAGLIS" else "PLN_PASCA"
+        }
+        if (listOf("HALO", "MATRIX", "PRIORITAS", "PASCA").any { haystack.contains(it) }) return "SELULER"
+        if (MobileProductHelper.isLikelyMobileData(haystack)) return "PAKET_DATA"
+        if (MobileProductHelper.hasMobileOperatorKeyword(haystack)) return "PULSA"
+        if (!haystack.contains("TELKOMSEL") && TELKOM_WORD_REGEX.containsMatchIn(haystack)) return "TELKOM"
         for ((cat, keys) in keywordRules) {
             if (keys.any { haystack.contains(it) }) return cat
         }
-        return if (explicit in profiles) explicit else "LAINNYA"
+        return "LAINNYA"
     }
 
     fun orderedDetails(category: String?, details: List<BillDetailRow>): List<BillDetailRow> {

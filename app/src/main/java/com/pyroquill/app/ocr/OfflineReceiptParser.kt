@@ -4,6 +4,7 @@ import com.pyroquill.app.data.AdminFeeCalculator
 import com.pyroquill.app.data.AppSettings
 import com.pyroquill.app.data.BillDetailRow
 import com.pyroquill.app.data.BillProfiles
+import com.pyroquill.app.data.MobileProductHelper
 import com.pyroquill.app.data.ReceiptRecord
 import com.pyroquill.app.data.ReceiptType
 import java.text.SimpleDateFormat
@@ -102,6 +103,12 @@ class OfflineReceiptParser {
         if (upperFull.contains("NO. METER") || upperFull.contains("NO METER") || upperFull.contains("NOMOR METER")) plnScore += 3
         if (upperFull.contains("TARIF/DAYA") || upperFull.contains("TARIF / DAYA")) plnScore += 1
 
+        val linesForProduct = lines.filterNot { isNoteLine(it) }
+        val hasDataQuota = linesForProduct.any { MobileProductHelper.hasDataQuota(it) }
+        val hasDataKw = linesForProduct.any { MobileProductHelper.hasDataPackageKeyword(it.uppercase(Locale.ROOT)) }
+        val hasPulsaKw = linesForProduct.any { MobileProductHelper.hasPulsaKeyword(it.uppercase(Locale.ROOT)) }
+        val hasMobileProductLine = extractUnlabeledMobileProductLineWithIndex(lines) != null
+
         val strongBillKeywords = listOf(
             "PLN PASCABAYAR", "PASCABAYAR", "NON TAGLIS", "NONTAGLIS",
             "PDAM", "PERUMDA", "AIR MINUM", "BPJS", "INDIHOME", "TELKOM",
@@ -115,29 +122,43 @@ class OfflineReceiptParser {
         val mediumBillKeywords = listOf(
             "TAGIHAN", "IURAN", "PULSA", "PAKET DATA", "LEMBAR", "PEMAKAIAN",
             "TENOR", "NO. PEL", "NO PELANGGAN", "ID PELANGGAN", "IDPEL", "PREMI", "PAJAK",
-            "CUSTOMER NUMBER", "CUSTOMER NAME", "BILLING PERIOD", "ORDER DETAILS", "BILL"
+            "CUSTOMER NUMBER", "CUSTOMER NAME", "BILLING PERIOD", "ORDER DETAILS",
+            "ORDER DETAIL", "DETAIL PESANAN", "BILL"
         )
         strongBillKeywords.forEach { if (upperFull.contains(it)) billScore += 4 }
         mediumBillKeywords.forEach { if (upperFull.contains(it)) billScore += 2 }
+        if (hasDataQuota) billScore += 8
+        if (hasDataKw) billScore += 6
+        if (hasPulsaKw) billScore += 5
+        if (hasMobileProductLine && !hasDataQuota && !hasDataKw && !hasPulsaKw) billScore += 4
         if (tokenFound) billScore -= 4
 
-        val trfKeywords = listOf(
+        val strongTrfKeywords = listOf(
             "TRANSFER", "KIRIM UANG", "KIRIM KE", "PENERIMA", "REKENING TUJUAN",
             "BANK TUJUAN", "NO. REKENING", "NOMOR REKENING", "BI-FAST", "BIFAST",
-            "DANA", "KIRIM DANA", "TRANSFER BERHASIL", "SUMBER DANA", "DARI REKENING",
-            "QRIS", "SEND MONEY", "RECEIVER DETAIL", "RECIPIENT DETAIL",
-            "DANA ACCOUNT", "DANA BALANCE", "TOTAL PAYMENT", "TRANSACTION SUCCESS",
-            "PAYMENT METHOD", "TRANSACTION COMPLETED", "TRANSACTION RECEIPT",
-            "TRANSFER METHOD"
+            "KIRIM DANA", "TRANSFER BERHASIL", "BUKTI TRANSFER", "SUMBER DANA",
+            "DARI REKENING", "QRIS", "SEND MONEY", "RECEIVER DETAIL", "RECIPIENT DETAIL",
+            "DANA ACCOUNT", "OVO ACCOUNT", "GOPAY ACCOUNT", "SHOPEEPAY ACCOUNT",
+            "TRANSFER AMOUNT", "TRANSFER METHOD"
         )
-        trfKeywords.forEach { if (upperFull.contains(it)) trfScore += 2 }
-        if (detectBankName(upperFull).isNotEmpty()) trfScore += 2
+        val genericPaymentKeywords = listOf(
+            "DANA", "DANA BALANCE", "TOTAL PAYMENT", "TRANSACTION SUCCESS",
+            "PAYMENT METHOD", "TRANSACTION COMPLETED", "TRANSACTION RECEIPT"
+        )
+        val hasStrongTrfKeyword = strongTrfKeywords.any { upperFull.contains(it) }
+        strongTrfKeywords.forEach { if (upperFull.contains(it)) trfScore += 2 }
         if (upperFull.contains("KIRIM UANG") || upperFull.contains("BUKTI TRANSFER") ||
             upperFull.contains("TRANSFER BERHASIL") || upperFull.contains("KIRIM KE") ||
-            upperFull.contains("SEND MONEY") || upperFull.contains("TRANSACTION SUCCESS") ||
-            upperFull.contains("TRANSACTION COMPLETED")
+            upperFull.contains("SEND MONEY") || upperFull.contains("RECEIVER DETAIL") ||
+            upperFull.contains("RECIPIENT DETAIL") || upperFull.contains("TRANSFER AMOUNT") ||
+            upperFull.contains("TRANSFER METHOD")
         ) {
             trfScore += 3
+        }
+        if (hasStrongTrfKeyword || (!hasDataQuota && !hasDataKw && !hasPulsaKw && billScore < 4)) {
+            val genericScore = genericPaymentKeywords.count { upperFull.contains(it) }.coerceAtMost(3)
+            trfScore += genericScore
+            if (detectBankName(upperFull).isNotEmpty()) trfScore += 2
         }
 
         val scores = listOf(
@@ -387,6 +408,97 @@ class OfflineReceiptParser {
         )
     }
 
+    private data class MobileProductInfo(
+        val cleanedPackage: String,
+        val inlinePhone: String,
+        val wrappedPhone: String,
+        val productLineIdx: Int?
+    )
+
+    private fun isNoteLine(line: String): Boolean {
+        val upper = line.uppercase(Locale.ROOT)
+        return listOf("CATATAN", "BERITA", "KETERANGAN", "PESAN", "NOTE").any { matchesLabelPrefix(upper, it) }
+    }
+
+    private fun isPaymentMetaLine(line: String): Boolean {
+        val upper = line.uppercase(Locale.ROOT)
+        return MobileProductHelper.IGNORED_PHONE_LINE_HINTS.any { upper.contains(it) } ||
+            upper.contains("PAYMENT METHOD") ||
+            upper.contains("METODE PEMBAYARAN") ||
+            upper.contains("DANA BALANCE") ||
+            upper.contains("SALDO DANA") ||
+            upper.contains("DANA PROTECTION") ||
+            upper.contains("SECURED BY") ||
+            upper.contains("ORDER DETAIL") ||
+            upper.contains("TRANSACTION DETAIL") ||
+            upper.contains("DETAIL PESANAN") ||
+            upper.contains("TOTAL PAYMENT") ||
+            upper.contains("TOTAL BAYAR") ||
+            upper.contains("BIAYA ADMIN") ||
+            upper == "DANA" || upper == "OVO" || upper == "GOPAY" || upper == "SHOPEEPAY"
+    }
+
+    private fun extractUnlabeledMobileProductLineWithIndex(lines: List<String>): Pair<String, Int>? {
+        val successMarkers = listOf("TRANSACTION SUCCESS", "TRANSAKSI BERHASIL", "PEMBAYARAN BERHASIL")
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (isNoteLine(line) || isPaymentMetaLine(line)) continue
+            val upper = line.uppercase(Locale.ROOT)
+            if (upper.startsWith("RP") || upper.startsWith("IDR") || upper.startsWith("SEND MONEY") ||
+                upper.startsWith("KIRIM UANG") || upper.startsWith("TRANSFER") || upper.startsWith("ADMIN") ||
+                looksLikeStandaloneLabel(line)
+            ) continue
+            if (upper.all { it.isDigit() || it == ' ' || it == '-' || it == ':' || it == '.' || it == '/' }) continue
+            if (MobileProductHelper.hasDataQuota(line) ||
+                MobileProductHelper.hasDataPackageKeyword(upper) ||
+                MobileProductHelper.hasPulsaKeyword(upper)
+            ) {
+                return line to i
+            }
+        }
+        for (i in 0 until lines.size - 1) {
+            val upper = lines[i].uppercase(Locale.ROOT).trimEnd('!', '.')
+            if (successMarkers.any { upper == it || upper.contains(it) }) {
+                val next = lines[i + 1]
+                val nextUpper = next.uppercase(Locale.ROOT)
+                if (!isNoteLine(next) && !isPaymentMetaLine(next) &&
+                    !nextUpper.startsWith("SEND MONEY") &&
+                    !nextUpper.startsWith("KIRIM UANG") &&
+                    !nextUpper.startsWith("TRANSFER") &&
+                    MobileProductHelper.MOBILE_PHONE_REGEX.containsMatchIn(next)
+                ) {
+                    return next to (i + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun extractMobileProductInfo(lines: List<String>): MobileProductInfo {
+        val productLabels = listOf(
+            "NAMA PAKET", "PAKET DATA", "PAKET", "NAMA PRODUK", "PRODUK",
+            "PRODUCT NAME", "PRODUCT", "JENIS PAKET", "DETAIL PRODUK", "ITEM"
+        )
+        val labeledPair = extractLabeledValueWithIndex(lines, productLabels)
+        val (rawLine, lineIdx) = labeledPair ?: extractUnlabeledMobileProductLineWithIndex(lines) ?: ("" to null)
+        if (rawLine.isBlank()) {
+            return MobileProductInfo("", "", "", null)
+        }
+        val (cleanedPkg, inlinePhone) = MobileProductHelper.extractPhoneAndCleanPackage(rawLine)
+        val wrappedPhone = if (inlinePhone.isEmpty() && lineIdx != null && lineIdx + 1 < lines.size) {
+            val next = lines[lineIdx + 1].trim()
+            if (PURE_MOBILE_PHONE_REGEX.matches(next)) MobileProductHelper.normalizePhoneNumber(next) else ""
+        } else {
+            ""
+        }
+        return MobileProductInfo(
+            cleanedPackage = cleanedPkg,
+            inlinePhone = inlinePhone,
+            wrappedPhone = wrappedPhone,
+            productLineIdx = lineIdx
+        )
+    }
+
     private fun buildTagihanRecord(
         lines: List<String>,
         upperFull: String,
@@ -397,9 +509,9 @@ class OfflineReceiptParser {
         amount: Long,
         adminFee: Long
     ): ReceiptRecord {
-        val serviceName = extractServiceName(lines, upperFull)
-        val category = BillProfiles.inferCategory(serviceName.ifEmpty { upperFull }, null)
-        val customerNo = extractLabeledValue(
+        val labeledServiceName = extractServiceName(lines, upperFull)
+        val mobileInfo = extractMobileProductInfo(lines)
+        val rawCustomerNo = extractLabeledValue(
             lines,
             listOf(
                 "ID PELANGGAN", "ID. PELANGGAN", "IDPEL", "ID PEL",
@@ -407,15 +519,26 @@ class OfflineReceiptParser {
                 "NO. VA", "NO VA", "NOMOR VA", "VIRTUAL ACCOUNT",
                 "NO. KPJ", "NO KPJ", "NO. KONTRAK", "NO KONTRAK",
                 "NO. REGISTRASI", "NO REGISTRASI", "NO. SAMBUNGAN", "NO SAMBUNGAN",
+                "NO. HANDPHONE", "NOMOR HANDPHONE", "NO. TELEPON", "NOMOR TELEPON",
                 "NO. HP", "NO HP", "NOMOR HP", "NO. TUJUAN", "NO TUJUAN", "NOMOR TUJUAN",
+                "PHONE NUMBER", "MOBILE NUMBER", "MSISDN",
                 "CUSTOMER NUMBER", "CUSTOMER NO.", "CUSTOMER NO", "CUSTOMER ID", "SUBSCRIBER NUMBER"
-            )
+            ),
+            excludeLabels = listOf("DANA ID", "ID DANA", "SENDER", "PENGIRIM")
         ).filter { it.isDigit() || it == '-' || it == '*' }.trim()
+        var customerNo = rawCustomerNo
+            .ifEmpty { mobileInfo.inlinePhone }
+            .ifEmpty { mobileInfo.wrappedPhone }
+
         val customerName = extractLabeledValue(
             lines,
             listOf(
                 "NAMA PELANGGAN", "NAMA PESERTA", "NAMA DEBITUR", "NAMA", "PELANGGAN",
                 "CUSTOMER NAME", "SUBSCRIBER NAME", "NAME"
+            ),
+            excludeLabels = listOf(
+                "NAMA PAKET", "NAMA PRODUK", "NAMA LAYANAN", "NAMA TOKO", "NAMA MERCHANT",
+                "PRODUCT NAME", "PACKAGE NAME", "BANK NAME", "STORE NAME"
             )
         ).let { sanitizePersonName(it) }
         val period = extractLabeledValue(
@@ -426,6 +549,52 @@ class OfflineReceiptParser {
             )
         )
         val penalty = extractOptionalAmountByLabels(lines, listOf("DENDA")) ?: 0L
+
+        val primaryHaystack = listOf(mobileInfo.cleanedPackage, labeledServiceName)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        val filteredHaystack = lines
+            .filterNot { isNoteLine(it) || isPaymentMetaLine(it) }
+            .joinToString(" ")
+        val category = BillProfiles.inferCategory(primaryHaystack, null)
+            .let { if (it == "LAINNYA") BillProfiles.inferCategory(filteredHaystack, null) else it }
+
+        val isMobilePrepaid = BillProfiles.isMobilePrepaid(category)
+        if (isMobilePrepaid) {
+            if (customerNo.isBlank()) {
+                for (line in lines) {
+                    if (isNoteLine(line) || isPaymentMetaLine(line)) continue
+                    val match = MobileProductHelper.MOBILE_PHONE_REGEX.find(line)
+                    if (match != null) {
+                        customerNo = MobileProductHelper.normalizePhoneNumber(match.groupValues[1])
+                        break
+                    }
+                }
+            } else if (customerNo.none { it == '*' }) {
+                val normalized = MobileProductHelper.normalizePhoneNumber(customerNo)
+                if (normalized.startsWith("08")) customerNo = normalized
+            }
+        }
+
+        val detectedProvider = if (isMobilePrepaid) {
+            MobileProductHelper.detectProvider(
+                packageName = mobileInfo.cleanedPackage,
+                phoneNo = customerNo,
+                fallbackLines = lines
+            )
+        } else {
+            ""
+        }
+
+        val finalServiceName = if (isMobilePrepaid) {
+            detectedProvider
+                .ifEmpty {
+                    labeledServiceName.takeIf { !MobileProductHelper.isGenericServiceLabel(it) }.orEmpty()
+                }
+                .ifEmpty { BillProfiles.get(category).shortName }
+        } else {
+            labeledServiceName.ifEmpty { BillProfiles.get(category).shortName }
+        }
 
         val detailLabels = listOf(
             "TARIF/DAYA" to listOf("TARIF/DAYA", "TARIF / DAYA"),
@@ -440,7 +609,7 @@ class OfflineReceiptParser {
             "CABANG" to listOf("CABANG"),
             "JML PESERTA" to listOf("JML PESERTA", "JUMLAH PESERTA"),
             "JML BULAN" to listOf("JML BULAN", "JUMLAH BULAN"),
-            "PRODUK" to listOf("PRODUK", "NAMA PRODUK", "PAKET"),
+            "PRODUK" to listOf("PRODUK", "NAMA PRODUK", "PAKET", "NAMA PAKET"),
             "SN" to listOf("SERIAL NUMBER", "NO. SN", "SN"),
             "ANGSURAN KE" to listOf("ANGSURAN KE", "PEMBAYARAN KE"),
             "TENOR" to listOf("TENOR"),
@@ -449,10 +618,19 @@ class OfflineReceiptParser {
         )
 
         val details = buildList {
+            val cleanedPkgUpper = mobileInfo.cleanedPackage.uppercase(Locale.ROOT)
+            val hasPrimaryPkg = isMobilePrepaid &&
+                cleanedPkgUpper.isNotEmpty() &&
+                cleanedPkgUpper != finalServiceName.uppercase(Locale.ROOT)
+            if (hasPrimaryPkg) {
+                val pkgLabel = if (category == "PAKET_DATA") "PAKET" else "PRODUK"
+                add(BillDetailRow(pkgLabel, cleanedPkgUpper.take(64)))
+            }
             for ((canonicalLabel, aliases) in detailLabels) {
+                if (hasPrimaryPkg && (canonicalLabel == "PRODUK" || canonicalLabel == "PAKET")) continue
                 val value = extractLabeledValue(lines, aliases).trim().uppercase(Locale.ROOT)
                 if (value.isNotEmpty() && value != "-") {
-                    add(BillDetailRow(canonicalLabel.take(16), value.take(48)))
+                    add(BillDetailRow(canonicalLabel.take(16), value.take(64)))
                 }
                 if (size >= 12) break
             }
@@ -469,7 +647,7 @@ class OfflineReceiptParser {
             adminFee = adminFee,
             note = noteStr,
             templateIndex = settings.templateFor(ReceiptType.TAGIHAN),
-            serviceName = serviceName.ifEmpty { BillProfiles.get(category).shortName },
+            serviceName = finalServiceName,
             billCategory = category,
             customerNo = customerNo,
             customerName = customerName,
@@ -482,13 +660,14 @@ class OfflineReceiptParser {
     private fun extractServiceName(lines: List<String>, upperFull: String): String {
         val labeled = extractLabeledValue(
             lines,
-            listOf("LAYANAN", "PRODUK", "INSTANSI", "MERCHANT", "PENYEDIA", "JENIS TAGIHAN", "Biller")
+            listOf("LAYANAN", "PRODUK", "INSTANSI", "MERCHANT", "PENYEDIA", "JENIS TAGIHAN", "Biller"),
+            excludeLabels = listOf("MERCHANT ORDER", "ORDER ID")
         )
         if (labeled.isNotEmpty()) return labeled.uppercase(Locale.ROOT)
 
         val knownServices = listOf(
             "BPJS KETENAGAKERJAAN", "BPJS KESEHATAN", "PLN PASCABAYAR", "PLN NON-TAGLIS",
-            "PLN NONTAGLIS", "INDIHOME", "TELKOM", "FIFGROUP", "ADIRA FINANCE", "ADIRA",
+            "PLN NONTAGLIS", "INDIHOME", "TELKOMSEL", "TELKOM", "FIFGROUP", "ADIRA FINANCE", "ADIRA",
             "WOM FINANCE", "HOME CREDIT", "KREDIVO", "AKULAKU", "INDODANA", "BAF",
             "BIZNET", "FIRST MEDIA", "MYREPUBLIC", "ICONNET", "SAMSAT", "PBB", "PGN"
         )
@@ -499,7 +678,12 @@ class OfflineReceiptParser {
             }
         }
         for (svc in knownServices) {
-            if (upperFull.contains(svc)) return svc
+            val matched = if (svc == "TELKOM") {
+                Regex("(^|[^A-Z0-9])TELKOM([^A-Z0-9]|$)").containsMatchIn(upperFull)
+            } else {
+                upperFull.contains(svc)
+            }
+            if (matched) return svc
         }
         if (upperFull.contains("ELECTRICITY BILL") ||
             upperFull.contains("ELECTRICITY BILLS") ||
@@ -755,6 +939,14 @@ class OfflineReceiptParser {
         labels: List<String>,
         excludeLabels: List<String> = emptyList()
     ): String {
+        return extractLabeledValueWithIndex(lines, labels, excludeLabels)?.first.orEmpty()
+    }
+
+    private fun extractLabeledValueWithIndex(
+        lines: List<String>,
+        labels: List<String>,
+        excludeLabels: List<String> = emptyList()
+    ): Pair<String, Int>? {
         val sortedLabels = labels.sortedByDescending { it.length }
         for (label in sortedLabels) {
             for (i in lines.indices) {
@@ -765,17 +957,17 @@ class OfflineReceiptParser {
 
                 val after = stripLabelPrefix(line, label)
                 if (after.isNotEmpty() && after != "-" && after != ":") {
-                    return after
+                    return after to i
                 }
                 if (i + 1 < lines.size) {
                     val next = lines[i + 1].trim()
                     if (next.isNotEmpty() && !looksLikeStandaloneLabel(next)) {
-                        return next
+                        return next to (i + 1)
                     }
                 }
             }
         }
-        return ""
+        return null
     }
 
     private fun matchesLabelPrefix(upperLine: String, label: String): Boolean {
@@ -1041,6 +1233,9 @@ class OfflineReceiptParser {
         )
         private val STANDALONE_OCR_LEADING_ONE_REGEX = Regex(
             "(?<=^|[\\s:=-])[Il|!](\\d{1,2}(?:[.,]\\d{3})+)(?=$|[\\s,;:).\\-])"
+        )
+        private val PURE_MOBILE_PHONE_REGEX = Regex(
+            "^\\s*(?:\\+?62[\\s-]?|0)8\\d(?:[\\s-]?\\d){5,12}\\s*$"
         )
         private val TOKEN_GROUPED_REGEX = Regex("\\b(\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4})\\b")
         private val SEND_MONEY_TO_REGEX = Regex(

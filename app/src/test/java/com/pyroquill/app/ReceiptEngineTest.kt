@@ -373,4 +373,54 @@ class ReceiptEngineTest {
             }
         }
     }
+
+    @Test
+    fun paketDataTemplatesRenderProviderPackageAndStayWithinWidthBudget() {
+        val settings = AppSettings(
+            storeName = "TOKO TAJUL",
+            showAdminFee = true,
+            cutRefLast8 = true
+        )
+        val record = ReceiptRecord(
+            type = ReceiptType.TAGIHAN,
+            date = "27-12-2026 22:00:00",
+            ref = "20261227111212800100166487458390000",
+            serviceName = "INDOSAT",
+            billCategory = "PAKET_DATA",
+            customerNo = "08572110",
+            customerName = "",
+            period = "",
+            amount = 27_900L,
+            adminFee = 2_000L,
+            details = listOf(
+                BillDetailRow("PAKET", "FREEDOM INTERNET 13GB / 7 HARI")
+            )
+        )
+
+        for (tmpl in 1..5) {
+            val built = ReceiptTemplates.build(record.copy(templateIndex = tmpl), settings)
+            val nonFeed = built.lines.filterNot { it.isFeed }
+            val plain = nonFeed.map { it.plainText() }
+            val joined = plain.joinToString(" ")
+
+            for (line in nonFeed) {
+                val maxLen = if (line.doubleSize) 16 else 32
+                assertTrue(
+                    "Line too long (${line.plainText().length} > $maxLen) in PAKET_DATA T$tmpl: '${line.plainText()}'",
+                    line.plainText().length <= maxLen
+                )
+            }
+            assertTrue("Expected INDOSAT in T$tmpl", joined.contains("INDOSAT"))
+            assertTrue("Expected FREEDOM INTERNET in T$tmpl", joined.contains("FREEDOM INTERNET"))
+            assertTrue("Expected 13GB / 7 HARI in T$tmpl", joined.contains("13GB / 7 HARI"))
+            assertTrue("Expected 08572110 in T$tmpl", joined.contains("08572110"))
+            assertTrue("Expected RP 29.900 in T$tmpl", joined.contains("RP 29.900"))
+            assertFalse("Unexpected NAMA PELANGGAN in T$tmpl", joined.contains("NAMA PELANGGAN"))
+            assertFalse("Unexpected empty PERIODE in T$tmpl", plain.any { it.startsWith("PERIODE") })
+            assertTrue(
+                "Expected editable package segment in T$tmpl",
+                nonFeed.any { line -> line.segments.any { it.editKey == "detail.0" } }
+            )
+        }
+    }
 }

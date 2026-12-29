@@ -640,31 +640,37 @@ private fun FullEditReceiptDialog(
                             )
                         }
                         ReceiptType.TAGIHAN -> {
+                            val isMobilePrepaid = BillProfiles.isMobilePrepaid(record.billCategory)
                             OutlinedTextField(
                                 value = serviceName,
                                 onValueChange = { serviceName = it },
-                                label = { Text("Jenis Layanan (PDAM, BPJS, dll)") },
+                                label = {
+                                    Text(
+                                        if (isMobilePrepaid) "Provider / Operator (Telkomsel, Indosat, XL, dll)"
+                                        else "Jenis Layanan (PDAM, BPJS, dll)"
+                                    )
+                                },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
                                 value = customerNo,
                                 onValueChange = { customerNo = it },
-                                label = { Text("Nomor Pelanggan") },
+                                label = { Text(if (isMobilePrepaid) "Nomor HP Tujuan" else "Nomor Pelanggan") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
                                 value = customerName,
                                 onValueChange = { customerName = it },
-                                label = { Text("Nama Pelanggan") },
+                                label = { Text(if (isMobilePrepaid) "Nama Pelanggan (Opsional)" else "Nama Pelanggan") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
                                 value = period,
                                 onValueChange = { period = it },
-                                label = { Text("Periode") },
+                                label = { Text(if (isMobilePrepaid) "Masa Aktif (Opsional)" else "Periode") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )

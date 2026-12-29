@@ -701,6 +701,8 @@ object ReceiptTemplates {
         val totalStr = ReceiptEngine.formatRupiah(AdminFeeCalculator.calculateDisplayTotal(d, s))
         val template = d.templateIndex.coerceIn(1, 5)
         val orderedDetails = BillProfiles.orderedDetails(d.billCategory, d.details)
+        val isMobilePrepaid = BillProfiles.isMobilePrepaid(d.billCategory)
+        val primaryPackageRow = orderedDetails.firstOrNull { it.label == "PAKET" || it.label == "PRODUK" }
 
         fun addCostLines(amountLabel: String) {
             rb.money(amountLabel, d.amount, editKey = "amount", editLabel = amountLabel)
@@ -715,6 +717,106 @@ object ReceiptTemplates {
                 val key = if (origIndex >= 0) "detail.$origIndex" else null
                 rb.kv(row.label, row.value, labelWidth = labelWidth, editKey = key, editLabel = row.label)
             }
+        }
+
+        if (isMobilePrepaid) {
+            when (template) {
+                1 -> {
+                    rb.sep('=')
+                    rb.center(profile.title, bold = true)
+                    rb.sep('=')
+                    rb.lr("TANGGAL", dateOnly, editKey = "date", editLabel = "TANGGAL & WAKTU")
+                    if (timeOnly.isNotEmpty()) rb.lr("WAKTU", timeOnly, editKey = "date", editLabel = "TANGGAL & WAKTU")
+                    rb.sep('-')
+                    rb.kv("PROVIDER", d.serviceName, labelWidth = 11, editKey = "serviceName", editLabel = "PROVIDER")
+                    rb.kv(profile.idLabel, d.customerNo, labelWidth = 11, editKey = "customerNo", editLabel = profile.idLabel)
+                    if (hasValue(d.customerName)) rb.kv("NAMA", d.customerName, labelWidth = 11, editKey = "customerName", editLabel = "NAMA")
+                    if (hasValue(d.period)) rb.kv(profile.periodLabel, d.period, labelWidth = 11, editKey = "period", editLabel = profile.periodLabel)
+                    addDetailLines(11)
+                    rb.sep('-')
+                    addCostLines(profile.amountLabel)
+                    rb.sep('=')
+                    rb.lr("TOTAL", totalStr, bold = true)
+                    rb.sep('=')
+                    rb.kv("REF", dispRef, labelWidth = 11, editKey = "ref", editLabel = "REF")
+                }
+                2 -> {
+                    rb.feed(1)
+                    rb.center("STRUK LUNAS", bold = true)
+                    rb.center(d.date, editKey = "date", editLabel = "TANGGAL & WAKTU")
+                    rb.sep('-')
+                    rb.kv("PROVIDER", d.serviceName, labelWidth = 11, bold = true, editKey = "serviceName", editLabel = "PROVIDER")
+                    rb.kv(profile.idLabel, d.customerNo, labelWidth = 11, editKey = "customerNo", editLabel = profile.idLabel)
+                    if (hasValue(d.customerName)) rb.kv("NAMA", d.customerName, labelWidth = 11, bold = true, editKey = "customerName", editLabel = "NAMA")
+                    if (hasValue(d.period)) rb.kv(profile.periodLabel, d.period, labelWidth = 11, editKey = "period", editLabel = profile.periodLabel)
+                    addDetailLines(11)
+                    rb.sep('-')
+                    addCostLines(profile.amountLabel)
+                    rb.sep('-')
+                    rb.lr("TOTAL", totalStr, bold = true)
+                    rb.prefixedValue("SN: ", dispRef, editKey = "ref", editLabel = "SN")
+                }
+                3 -> {
+                    rb.sep('=')
+                    rb.center(profile.title, bold = true)
+                    rb.sep('=')
+                    rb.lr("TANGGAL", dateOnly, editKey = "date", editLabel = "TANGGAL & WAKTU")
+                    if (timeOnly.isNotEmpty()) rb.lr("WAKTU", timeOnly, editKey = "date", editLabel = "TANGGAL & WAKTU")
+                    rb.kv("NO REF", dispRef, labelWidth = 11, editKey = "ref", editLabel = "NO REF")
+                    rb.sep('-')
+                    rb.kv("PROVIDER", d.serviceName, labelWidth = 11, bold = true, editKey = "serviceName", editLabel = "PROVIDER")
+                    rb.kv(profile.idLabel, d.customerNo, labelWidth = 11, editKey = "customerNo", editLabel = profile.idLabel)
+                    if (hasValue(d.customerName)) rb.kv("NAMA", d.customerName, labelWidth = 11, bold = true, editKey = "customerName", editLabel = "NAMA")
+                    if (hasValue(d.period)) rb.kv(profile.periodLabel, d.period, labelWidth = 11, editKey = "period", editLabel = profile.periodLabel)
+                    addDetailLines(11)
+                    rb.sep('-')
+                    rb.left("RINCIAN BIAYA", bold = true)
+                    addCostLines(profile.amountLabel)
+                    rb.sep('=')
+                    rb.lr("TOTAL BAYAR", totalStr, bold = true)
+                    rb.sep('=')
+                    rb.feed(1)
+                    rb.center("SIMPAN STRUK INI SEBAGAI BUKTI PEMBELIAN")
+                }
+                4 -> {
+                    rb.sep('-')
+                    rb.center(profile.shortName, bold = true)
+                    rb.center(d.date, editKey = "date", editLabel = "TANGGAL & WAKTU")
+                    rb.sep('-')
+                    rb.kv("PROVIDER", d.serviceName, labelWidth = 11, editKey = "serviceName", editLabel = "PROVIDER")
+                    rb.kv(profile.idLabel, d.customerNo, labelWidth = 11, editKey = "customerNo", editLabel = profile.idLabel)
+                    if (hasValue(d.customerName)) rb.kv("NAMA", d.customerName, labelWidth = 11, editKey = "customerName", editLabel = "NAMA")
+                    if (hasValue(d.period)) rb.kv(profile.periodLabel, d.period, labelWidth = 11, editKey = "period", editLabel = profile.periodLabel)
+                    addDetailLines(11, limit = 4)
+                    rb.sep('-')
+                    addCostLines(profile.amountLabel)
+                    rb.lr("TOTAL", totalStr, bold = true)
+                    rb.prefixedValue("REF: ", dispRef, editKey = "ref", editLabel = "REF")
+                }
+                else -> {
+                    rb.feed(1)
+                    rb.center(profile.shortName, bold = true)
+                    if (hasValue(d.serviceName) && ReceiptEngine.cleanAscii(d.serviceName) != ReceiptEngine.cleanAscii(profile.shortName)) {
+                        rb.center(d.serviceName, editKey = "serviceName", editLabel = "PROVIDER")
+                    }
+                    rb.feed(1)
+                    if (primaryPackageRow != null) {
+                        val origIndex = d.details.indexOf(primaryPackageRow)
+                        val key = if (origIndex >= 0) "detail.$origIndex" else null
+                        rb.center(primaryPackageRow.value, bold = true, editKey = key, editLabel = primaryPackageRow.label)
+                    }
+                    if (hasValue(d.customerName)) rb.center(d.customerName, bold = true, editKey = "customerName", editLabel = "NAMA")
+                    rb.center(d.customerNo, editKey = "customerNo", editLabel = profile.idLabel)
+                    if (hasValue(d.period)) rb.center(d.period, editKey = "period", editLabel = profile.periodLabel)
+                    rb.feed(1)
+                    rb.center(totalStr, bold = true, doubleSize = true)
+                    rb.feed(1)
+                    rb.center(d.date, editKey = "date", editLabel = "TANGGAL & WAKTU")
+                    rb.prefixedValue("REF ", dispRef, editKey = "ref", editLabel = "REF", centered = true)
+                }
+            }
+            rb.footer(footerText)
+            return
         }
 
         when (template) {

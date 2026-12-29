@@ -494,4 +494,187 @@ class OfflineReceiptParserTest {
         val fee100kResult = parser.parseOcrText(fee100kOcr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
         assertEquals(100_000L, fee100kResult.record.amount)
     }
+
+    @Test
+    fun parseDanaFreedomInternet_autoDetectsPaketDataAndExtractsAllFields() {
+        val danaSettings = AppSettings(
+            storeName = "TOKO TAJUL",
+            showAdminFee = true,
+            adminFeeType = AdminFeeType.FIXED,
+            fixedAdminFee = 2_000L
+        )
+        val ocr = """
+            DANA
+            27 Dec 2026 · 22:00
+            DANA ID 0857····7870
+            Transaction success!
+            Freedom Internet 13GB / 7 Hari 0857 2110
+            Total Payment Rp27.900
+            Payment Method DANA Balance
+            (SmartPay)
+            Order Detail Success
+            Transaction Detail
+            Group Transaction ID ··· 9999
+            Transaction ID 202612271112128001001
+            66487458390000
+            Merchant Order ID 202612271113000002001
+            66000367478268
+            Secured by DANA PROTECTION
+        """.trimIndent()
+
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, danaSettings, "01-01-2026 00:00:00").getOrThrow()
+
+        assertEquals(ReceiptType.TAGIHAN, result.detectedType)
+        assertTrue(result.confident)
+        assertEquals("PAKET_DATA", result.record.billCategory)
+        assertEquals("INDOSAT", result.record.serviceName)
+        assertEquals("08572110", result.record.customerNo)
+        assertEquals("27-12-2026 22:00:00", result.record.date)
+        assertEquals("20261227111212800100166487458390000", result.record.ref)
+        assertEquals(27_900L, result.record.amount)
+        assertEquals(2_000L, result.record.adminFee)
+        assertEquals(29_900L, result.record.total)
+        assertTrue(result.record.details.any { it.label == "PAKET" && it.value == "FREEDOM INTERNET 13GB / 7 HARI" })
+        assertEquals("", result.record.customerName)
+    }
+
+    @Test
+    fun parseUnknownFutureDataPackages_detectsProviderAcrossAllMajorCarriers() {
+        val cases = listOf(
+            Triple("Paket Misteri Alpha 25GB / 30 Hari 0812 3456 7890", "TELKOMSEL", "081234567890"),
+            Triple("Super Paket Baru 10GB 0857 1122 3344", "INDOSAT", "085711223344"),
+            Triple("Promo Xtra Future 50GB 0878 5566 7788", "XL", "087855667788"),
+            Triple("Kuota Hebat 8GB 0838 9988 7766", "AXIS", "083899887766"),
+            Triple("Data Spesial 15GB 0895 4433 2211", "TRI", "089544332211"),
+            Triple("Kuota Mantap 30GB 0882 1234 5678", "SMARTFREN", "088212345678"),
+            Triple("by.U Kaget 12GB 0851 5678 9012", "BY.U", "085156789012")
+        )
+        for ((productLine, expectedProvider, expectedPhone) in cases) {
+            val ocr = """
+                DANA
+                27 Dec 2026 · 22:00
+                DANA ID 0857····7870
+                Transaction success!
+                $productLine
+                Total Payment Rp35.000
+                Payment Method DANA Balance
+                Order Detail Success
+            """.trimIndent()
+            val result = parser.parseOcrText(ocr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+            assertEquals("Type failed for $productLine", ReceiptType.TAGIHAN, result.detectedType)
+            assertEquals("Category failed for $productLine", "PAKET_DATA", result.record.billCategory)
+            assertEquals("Provider failed for $productLine", expectedProvider, result.record.serviceName)
+            assertEquals("Phone failed for $productLine", expectedPhone, result.record.customerNo)
+            assertTrue(
+                "Expected PAKET detail without phone for $productLine",
+                result.record.details.any { it.label == "PAKET" && !it.value.contains(expectedPhone) }
+            )
+        }
+    }
+
+    @Test
+    fun parseDanaDataPackage_handlesWrappedPhoneOnNextLine() {
+        val ocr = """
+            DANA
+            27 Dec 2026 · 22:00
+            Transaction success!
+            Freedom Internet 13GB / 7 Hari
+            0857 2110 1234
+            Total Payment Rp27.900
+            Payment Method DANA Balance
+            Order Detail Success
+        """.trimIndent()
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(ReceiptType.TAGIHAN, result.detectedType)
+        assertEquals("PAKET_DATA", result.record.billCategory)
+        assertEquals("INDOSAT", result.record.serviceName)
+        assertEquals("085721101234", result.record.customerNo)
+        assertTrue(result.record.details.any { it.label == "PAKET" && it.value == "FREEDOM INTERNET 13GB / 7 HARI" })
+    }
+
+    @Test
+    fun parseLabeledShopeeAndPpobDataPackage_doesNotPolluteCustomerName() {
+        val ocr = """
+            Order Details
+            Nama Paket: Telkomsel Combo Sakti 15GB
+            No. Tujuan: 0812-3456-7890
+            Total Bayar: Rp52.000
+        """.trimIndent()
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(ReceiptType.TAGIHAN, result.detectedType)
+        assertEquals("PAKET_DATA", result.record.billCategory)
+        assertEquals("TELKOMSEL", result.record.serviceName)
+        assertEquals("081234567890", result.record.customerNo)
+        assertEquals("", result.record.customerName)
+        assertTrue(result.record.details.any { it.label == "PAKET" && it.value == "TELKOMSEL COMBO SAKTI 15GB" })
+    }
+
+    @Test
+    fun parsePulsaReguler_detectsPulsaAndProviderFromPrefix() {
+        val ocr = """
+            DANA
+            27 Dec 2026 · 22:00
+            Transaction success!
+            Pulsa 25.000 0895 1234 5678
+            Total Payment Rp26.000
+            Order Detail Success
+        """.trimIndent()
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(ReceiptType.TAGIHAN, result.detectedType)
+        assertEquals("PULSA", result.record.billCategory)
+        assertEquals("TRI", result.record.serviceName)
+        assertEquals("089512345678", result.record.customerNo)
+        assertEquals(26_000L, result.record.amount)
+        assertTrue(result.record.details.any { it.label == "PRODUK" && it.value == "PULSA 25.000" })
+    }
+
+    @Test
+    fun parseTransferWithQuotaNote_andFixedBroadband_doNotRegress() {
+        val trfNoteOcr = """
+            DANA
+            27 Dec 2026 · 10:12
+            Transaction success!
+            Send Money Rp100.000 to Ridwan - 083848646429
+            Total Payment Rp100.000
+            Receiver Detail
+            Name Ridwan
+            DANA Account 083848646429
+            Catatan: bayar kuota 10GB
+        """.trimIndent()
+        val trfResult = parser.parseOcrText(trfNoteOcr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(ReceiptType.TRF, trfResult.detectedType)
+        assertEquals(100_000L, trfResult.record.amount)
+
+        val biznetOcr = """
+            Pembayaran Tagihan BIZNET
+            No. Pelanggan: 90012345
+            Nama: ANDI
+            Periode: DES 2026
+            Tagihan: Rp250.000
+        """.trimIndent()
+        val biznetResult = parser.parseOcrText(biznetOcr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(ReceiptType.TAGIHAN, biznetResult.detectedType)
+        assertEquals("INTERNET", biznetResult.record.billCategory)
+
+        val indihomeOcr = """
+            Pembayaran INDIHOME
+            No. Pelanggan: 122334455667
+            Nama: BUDI
+            Periode: DES 2026
+            Tagihan: Rp350.000
+        """.trimIndent()
+        val indihomeResult = parser.parseOcrText(indihomeOcr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(ReceiptType.TAGIHAN, indihomeResult.detectedType)
+        assertEquals("TELKOM", indihomeResult.record.billCategory)
+
+        val telkomselOcr = """
+            Pembayaran TELKOMSEL
+            No. HP: 081234567890
+            Total Bayar: Rp50.000
+        """.trimIndent()
+        val tselResult = parser.parseOcrText(telkomselOcr, ScanMode.AUTO, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(ReceiptType.TAGIHAN, tselResult.detectedType)
+        assertEquals("PULSA", tselResult.record.billCategory)
+        assertEquals("TELKOMSEL", tselResult.record.serviceName)
+    }
 }

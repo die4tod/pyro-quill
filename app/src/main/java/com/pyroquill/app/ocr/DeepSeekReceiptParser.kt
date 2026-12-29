@@ -4,6 +4,7 @@ import com.pyroquill.app.data.AdminFeeCalculator
 import com.pyroquill.app.data.AppSettings
 import com.pyroquill.app.data.BillDetailRow
 import com.pyroquill.app.data.BillProfiles
+import com.pyroquill.app.data.MobileProductHelper
 import com.pyroquill.app.data.ReceiptRecord
 import com.pyroquill.app.data.ReceiptType
 import kotlinx.coroutines.Dispatchers
@@ -236,7 +237,7 @@ class DeepSeekReceiptParser(
                     Tentukan jenis transaksi ke salah satu dari: "trf", "pln", "tagihan".
                     - "trf": transfer antar bank/sesama bank/e-wallet/QRIS transfer (BCA, BRI, BNI, Mandiri, BSI, SeaBank, Jago, DANA, OVO, GoPay, ShopeePay, dll).
                     - "pln": pembelian TOKEN LISTRIK PRABAYAR (ada 20 digit angka token/stroom dan kWh).
-                    - "tagihan": pembayaran tagihan/PPOB (PLN pascabayar, PDAM, BPJS, IndiHome/Telkom, pulsa/data, topup ewallet, cicilan/multifinance, PBB, Samsat, pajak, voucher game, dll).
+                    - "tagihan": pembayaran tagihan/PPOB (PLN pascabayar, PDAM, BPJS, IndiHome/Telkom, pembelian pulsa/paket data/kuota seluler, topup ewallet, cicilan/multifinance, PBB, Samsat, pajak, voucher game, dll). Pembelian pulsa/paket data/kuota seluler (misal lewat DANA, Shopee, GoPay, OVO, m-Banking seperti "Freedom Internet 13GB / 7 Hari", "Combo Sakti", "Xtra Combo", "Bronet") WAJIB masuk "tipe_struk": "tagihan" (BUKAN "trf"), walaupun dibayar memakai DANA Balance.
                     Isi "confident": true jika sangat yakin, false jika meragukan.
                 """.trimIndent()
                 ScanMode.TRF -> """Ekstrak sebagai bukti transfer ("tipe_struk": "trf", "confident": true)."""
@@ -295,7 +296,8 @@ class DeepSeekReceiptParser(
                 Panduan tambahan:
                 - Untuk "trf": isi "r_bank" (bank/e-wallet tujuan), "r_num" (rekening/HP tujuan), "r_name" (nama penerima), serta "s_bank"/"s_num"/"s_name" bila ada data pengirim. Untuk nomor rekening bermasking ("r_num", "s_num"), hanya sisakan angka dan tanda "*" (ubah masking "•" atau "x" menjadi "*", dan buang huruf/karakter nyasar di antara "*" seperti "K").
                 - Untuk "pln": "token" hanya 20 digit angka tanpa spasi/tanda hubung. "kwh" contohnya "68.9" atau "135,2".
-                - Untuk "tagihan": pilih "kategori" dari daftar ini: [$categories]. Isi "layanan" (misal "PDAM TIRTA", "BPJS KESEHATAN", "FIFGROUP", "TELKOMSEL"), "no_pel", "nama", "periode", "denda", dan masukkan informasi tambahan penting (maksimal 12 item, seperti STAND METER, LEMBAR, SN, PRODUK, ANGSURAN KE, TENOR) ke array "details".
+                - Untuk "tagihan": pilih "kategori" dari daftar ini: [$categories]. Bedakan "PAKET_DATA" (kuota/paket internet seluler), "PULSA" (pulsa seluler), dan "INTERNET" (khusus broadband/WiFi rumah seperti Biznet/MyRepublic/First Media). Isi "layanan", "no_pel", "nama", "periode", "denda", dan masukkan informasi tambahan penting (maksimal 12 item, seperti STAND METER, LEMBAR, SN, PRODUK, PAKET, ANGSURAN KE, TENOR) ke array "details".
+                - Khusus "PAKET_DATA" / "PULSA": isi "layanan" dengan nama provider seluler ("TELKOMSEL", "INDOSAT", "XL", "AXIS", "TRI", "SMARTFREN", "BY.U" dari teks atau prefix 08xx), isi "no_pel" dengan nomor HP tujuan (abaikan DANA ID pengirim), dan masukkan nama paket ke "details" sebagai { "label": "PAKET", "value": "<NAMA PAKET PERSIS DARI STRUK TANPA NO HP>" } (contoh: "Freedom Internet 13GB / 7 Hari").
             """.trimIndent()
         }
 
@@ -432,17 +434,60 @@ class DeepSeekReceiptParser(
                     )
                 }
                 ReceiptType.TAGIHAN -> {
-                    val service = obj["layanan"]?.asStringOrNull()?.trim().orEmpty().ifEmpty { "TAGIHAN" }
-                    val category = BillProfiles.inferCategory(service, obj["kategori"]?.asStringOrNull())
+                    val rawService = obj["layanan"]?.asStringOrNull()?.trim().orEmpty().ifEmpty { "TAGIHAN" }
+                    val explicitCat = obj["kategori"]?.asStringOrNull()
                     val penalty = obj["denda"]?.asRupiahLong() ?: 0L
                     val rawDetails = (obj["details"] ?: obj["detail"]) as? JsonArray
-                    val detailRows = rawDetails?.mapNotNull { elem ->
+                    val parsedDetails = rawDetails?.mapNotNull { elem ->
                         val rowObj = elem as? JsonObject ?: return@mapNotNull null
                         val label = (rowObj["label"] ?: rowObj["LABEL"])?.asStringOrNull()?.trim()?.uppercase().orEmpty()
                         val value = (rowObj["value"] ?: rowObj["VALUE"])?.asStringOrNull()?.trim()?.uppercase().orEmpty()
                         if (label.isEmpty() || value.isEmpty() || value == "-") null
-                        else BillDetailRow(label.take(16), value.take(48))
-                    }?.take(12).orEmpty()
+                        else BillDetailRow(label.take(16), value.take(64))
+                    }?.take(12).orEmpty().toMutableList()
+
+                    var customerNo = (obj["no_pel"] ?: obj["id_pel"])?.asStringOrNull()?.trim().orEmpty()
+                    val pkgRowIdx = parsedDetails.indexOfFirst { it.label == "PAKET" || it.label == "PRODUK" }
+                    val pkgRowValue = parsedDetails.getOrNull(pkgRowIdx)?.value.orEmpty()
+                    val categoryHaystack = listOf(pkgRowValue, rawService).filter { it.isNotBlank() }.joinToString(" ")
+                    val category = BillProfiles.inferCategory(categoryHaystack, explicitCat)
+
+                    var finalService = rawService
+                    if (BillProfiles.isMobilePrepaid(category)) {
+                        if (pkgRowIdx >= 0) {
+                            val (cleanPkg, phoneFromPkg) = MobileProductHelper.extractPhoneAndCleanPackage(parsedDetails[pkgRowIdx].value)
+                            if (phoneFromPkg.isNotEmpty() && customerNo.isBlank()) {
+                                customerNo = phoneFromPkg
+                            }
+                            if (cleanPkg.isNotEmpty()) {
+                                parsedDetails[pkgRowIdx] = parsedDetails[pkgRowIdx].copy(value = cleanPkg.uppercase().take(64))
+                            }
+                        } else {
+                            val (cleanServicePkg, phoneFromService) = MobileProductHelper.extractPhoneAndCleanPackage(rawService)
+                            val looksLikePackageName = MobileProductHelper.isLikelyMobileData(cleanServicePkg) ||
+                                (cleanServicePkg.split(Regex("\\s+")).size >= 2 &&
+                                    !MobileProductHelper.isGenericServiceLabel(cleanServicePkg))
+                            if (looksLikePackageName) {
+                                if (phoneFromService.isNotEmpty() && customerNo.isBlank()) {
+                                    customerNo = phoneFromService
+                                }
+                                val provider = MobileProductHelper.detectProvider(cleanServicePkg, customerNo)
+                                finalService = provider.ifEmpty { BillProfiles.get(category).shortName }
+                                val pkgLabel = if (category == "PAKET_DATA") "PAKET" else "PRODUK"
+                                if (parsedDetails.size < 12) {
+                                    parsedDetails.add(0, BillDetailRow(pkgLabel, cleanServicePkg.uppercase().take(64)))
+                                }
+                            }
+                        }
+
+                        if (MobileProductHelper.isGenericServiceLabel(finalService)) {
+                            val pkgText = parsedDetails.firstOrNull { it.label == "PAKET" || it.label == "PRODUK" }?.value.orEmpty()
+                            val provider = MobileProductHelper.detectProvider(pkgText, customerNo)
+                            if (provider.isNotEmpty()) {
+                                finalService = provider
+                            }
+                        }
+                    }
 
                     ReceiptRecord(
                         type = ReceiptType.TAGIHAN,
@@ -455,13 +500,13 @@ class DeepSeekReceiptParser(
                         adminFee = adminFee,
                         note = noteStr,
                         templateIndex = settings.templateFor(ReceiptType.TAGIHAN),
-                        serviceName = service,
+                        serviceName = finalService,
                         billCategory = category,
-                        customerNo = (obj["no_pel"] ?: obj["id_pel"])?.asStringOrNull()?.trim().orEmpty(),
+                        customerNo = customerNo,
                         customerName = obj["nama"]?.asStringOrNull()?.trim().orEmpty(),
                         period = obj["periode"]?.asStringOrNull()?.trim().orEmpty(),
                         penalty = penalty,
-                        details = detailRows
+                        details = parsedDetails
                     )
                 }
             }.withRecalculatedTotal()
@@ -543,7 +588,8 @@ class DeepSeekReceiptParser(
                 .trim()
             val normalized = if (stripped.count { it.isDigit() } >= 2) {
                 stripped
-                    .replace(Regex("[Il|!]"), "1")
+                    .replace(Regex("[Il|!i\\]\\[]"), "1")
+                    .replace(Regex("/(?=\\d|[.,])"), "1")
                     .replace(Regex("[Oo]"), "0")
             } else {
                 stripped

@@ -255,5 +255,46 @@ class DeepSeekReceiptParserTest {
         assertTrue(prompt.contains("RpI60.000"))
         assertTrue(prompt.contains("Send Money"))
         assertTrue(prompt.contains("Total Payment"))
+        assertTrue(prompt.contains("PAKET_DATA"))
+        assertTrue(prompt.contains("Freedom Internet"))
+    }
+
+    @Test
+    fun parseJsonResponse_normalizesMobileDataCategoryServiceAndPackage() {
+        val misclassifiedInternet = """
+            {
+              "tipe_struk": "tagihan",
+              "confident": true,
+              "layanan": "Freedom Internet 13GB / 7 Hari 0857 2110",
+              "kategori": "INTERNET",
+              "no_pel": "",
+              "amount": 27900,
+              "details": []
+            }
+        """.trimIndent()
+        val parsed1 = DeepSeekReceiptParser.parseJsonResponse(misclassifiedInternet, ReceiptType.TAGIHAN)
+        assertEquals("PAKET_DATA", parsed1.record.billCategory)
+        assertEquals("INDOSAT", parsed1.record.serviceName)
+        assertEquals("08572110", parsed1.record.customerNo)
+        assertTrue(parsed1.record.details.any { it.label == "PAKET" && it.value == "FREEDOM INTERNET 13GB / 7 HARI" })
+
+        val misclassifiedTelkom = """
+            {
+              "tipe_struk": "tagihan",
+              "confident": true,
+              "layanan": "DANA",
+              "kategori": "TELKOM",
+              "no_pel": "081234567890",
+              "amount": 55000,
+              "details": [
+                { "label": "PAKET", "value": "Telkomsel Super Seru 20GB 0812 3456 7890" }
+              ]
+            }
+        """.trimIndent()
+        val parsed2 = DeepSeekReceiptParser.parseJsonResponse(misclassifiedTelkom, ReceiptType.TAGIHAN)
+        assertEquals("PAKET_DATA", parsed2.record.billCategory)
+        assertEquals("TELKOMSEL", parsed2.record.serviceName)
+        assertEquals("081234567890", parsed2.record.customerNo)
+        assertTrue(parsed2.record.details.any { it.label == "PAKET" && it.value == "TELKOMSEL SUPER SERU 20GB" })
     }
 }

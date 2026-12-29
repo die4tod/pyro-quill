@@ -95,7 +95,12 @@ data class ReceiptRecord(
     fun primaryTitle(): String = when (type) {
         ReceiptType.TRF -> recipientName.ifBlank { recipientBank.ifBlank { "Transfer Bank" } }
         ReceiptType.PLN -> customerName.ifBlank { meterNo.ifBlank { "Token PLN" } }
-        ReceiptType.TAGIHAN -> customerName.ifBlank { serviceName.ifBlank { "Tagihan PPOB" } }
+        ReceiptType.TAGIHAN -> if (BillProfiles.isMobilePrepaid(billCategory)) {
+            val pkg = details.firstOrNull { it.label.equals("PAKET", true) || it.label.equals("PRODUK", true) }?.value.orEmpty()
+            pkg.ifBlank { serviceName.ifBlank { "Pulsa / Paket Data" } }
+        } else {
+            customerName.ifBlank { serviceName.ifBlank { "Tagihan PPOB" } }
+        }
     }
 
     fun primarySubtitle(): String = when (type) {

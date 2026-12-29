@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.pyroquill.app.data.AppSettings
+import com.pyroquill.app.data.BillProfiles
 import com.pyroquill.app.data.ParseMode
 import com.pyroquill.app.data.ReceiptRecord
 import com.pyroquill.app.data.ReceiptType
@@ -565,7 +566,12 @@ private fun AutoDetectionDialog(
         val summaryRows = when (r.type) {
             ReceiptType.TRF -> listOf("Penerima" to r.recipientName, "Bank" to r.recipientBank, "Nominal" to formatRupiahUi(r.amount))
             ReceiptType.PLN -> listOf("Nama" to r.customerName, "No. Meter" to r.meterNo, "Nominal" to formatRupiahUi(r.amount))
-            ReceiptType.TAGIHAN -> listOf("Layanan" to r.serviceName, "Nama" to r.customerName, "Nominal" to formatRupiahUi(r.amount))
+            ReceiptType.TAGIHAN -> if (BillProfiles.isMobilePrepaid(r.billCategory)) {
+                val pkg = r.details.firstOrNull { it.label.equals("PAKET", true) || it.label.equals("PRODUK", true) }?.value.orEmpty()
+                listOf("Provider" to r.serviceName, "Paket" to pkg, "No. HP" to r.customerNo, "Harga" to formatRupiahUi(r.amount))
+            } else {
+                listOf("Layanan" to r.serviceName, "Nama" to r.customerName, "Nominal" to formatRupiahUi(r.amount))
+            }
         }.filter { it.second.isNotBlank() && it.second != "-" }
 
         AlertDialog(
