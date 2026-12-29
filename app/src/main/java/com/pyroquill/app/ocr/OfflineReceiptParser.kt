@@ -662,20 +662,49 @@ class OfflineReceiptParser {
 
         // First pass: non-total exact priority labels (prefer base nominal over grand total if both exist)
         val baseLabels = priorityLabels.filterNot { it.startsWith("TOTAL") }
-        extractAmountByLabels(lines, baseLabels)?.let { if (it > 0L) return it }
-
-        // Second pass: total labels
         val totalLabels = priorityLabels.filter { it.startsWith("TOTAL") }
-        extractAmountByLabels(lines, totalLabels)?.let { if (it > 0L) return it }
-
-        // Fallback: largest plausible Rupiah amount on non-ignored lines
-        val candidates = lines.mapNotNull { line ->
+        val rpCandidates = lines.mapNotNull { line ->
             val upper = line.uppercase(Locale.ROOT)
             if (IGNORED_AMOUNT_KEYWORDS.any { upper.contains(it) }) return@mapNotNull null
             if (!upper.contains("RP") && !upper.contains("IDR")) return@mapNotNull null
             parseRupiahFromLine(line)?.takeIf { it in 100L..500_000_000L }
         }
-        return candidates.maxOrNull() ?: 0L
+
+        if (type == ReceiptType.TRF) {
+            val baseAmount = extractAmountByLabels(lines, baseLabels)?.takeIf { it > 0L }
+            val sendMoneyAmount = extractSendMoneyAmount(lines)
+            val totalAmount = extractAmountByLabels(lines, totalLabels)?.takeIf { it > 0L }
+            val primary = baseAmount ?: sendMoneyAmount ?: totalAmount ?: rpCandidates.maxOrNull() ?: 0L
+            if (primary <= 0L) return 0L
+            val trfCandidates = buildList {
+                baseAmount?.let { add(it) }
+                sendMoneyAmount?.let { add(it) }
+                totalAmount?.let { add(it) }
+                addAll(rpCandidates)
+            }
+            return reconcileDroppedLeadingOne(primary, trfCandidates)
+        }
+
+        extractAmountByLabels(lines, baseLabels)?.let { if (it > 0L) return it }
+
+        // Second pass: total labels
+        extractAmountByLabels(lines, totalLabels)?.let { if (it > 0L) return it }
+
+        // Fallback: largest plausible Rupiah amount on non-ignored lines
+        return rpCandidates.maxOrNull() ?: 0L
+    }
+
+    private fun extractSendMoneyAmount(lines: List<String>): Long? {
+        val match = SEND_MONEY_AMOUNT_REGEX.find(lines.joinToString(" ")) ?: return null
+        return parseRupiahFromLine(match.groupValues[1])?.takeIf { it > 0L }
+    }
+
+    private fun reconcileDroppedLeadingOne(amount: Long, candidates: List<Long>): Long {
+        if (amount <= 0L) return amount
+        val expectedWithLeadingOne = "1$amount"
+        return candidates.firstOrNull { candidate ->
+            candidate > amount && candidate.toString() == expectedWithLeadingOne
+        } ?: amount
     }
 
     private fun extractAmountByLabels(lines: List<String>, labels: List<String>): Long? {
@@ -976,7 +1005,8 @@ class OfflineReceiptParser {
 
     private fun parseRupiahFromLine(raw: String): Long? {
         if (raw.isBlank()) return null
-        val match = RUPIAH_VALUE_REGEX.find(raw) ?: return null
+        val ocrNormalized = normalizeRupiahOcr(raw)
+        val match = RUPIAH_VALUE_REGEX.find(ocrNormalized) ?: return null
         val numPart = match.groupValues[1].trim()
         if (numPart.isEmpty()) return null
         val normalized = numPart.replace(Regex("[.,]\\d{1,2}$"), "")
@@ -985,9 +1015,40 @@ class OfflineReceiptParser {
     }
 
     companion object {
+        internal fun normalizeRupiahOcr(raw: String): String {
+            if (raw.isBlank()) return raw
+            val withCurrency = RP_OCR_TOKEN_REGEX.replace(raw) { m ->
+                val prefix = m.groupValues[1]
+                val token = m.groupValues[2]
+                val realDigits = token.count { it.isDigit() }
+                if (realDigits < 2) {
+                    m.value
+                } else {
+                    val fixed = token
+                        .replace(Regex("[Il|!i\\]\\[]"), "1")
+                        .replace(Regex("/(?=\\d|[.,])"), "1")
+                        .replace(Regex("[Oo]"), "0")
+                    prefix + fixed
+                }
+            }
+            return STANDALONE_OCR_LEADING_ONE_REGEX.replace(withCurrency) { m ->
+                "1" + m.groupValues[1]
+            }
+        }
+
+        private val RP_OCR_TOKEN_REGEX = Regex(
+            "(?i)\\b((?:RP|IDR)\\.?\\s*)([\\d.,Il|!i\\]\\[/Oo]+)"
+        )
+        private val STANDALONE_OCR_LEADING_ONE_REGEX = Regex(
+            "(?<=^|[\\s:=-])[Il|!](\\d{1,2}(?:[.,]\\d{3})+)(?=$|[\\s,;:).\\-])"
+        )
         private val TOKEN_GROUPED_REGEX = Regex("\\b(\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4})\\b")
         private val SEND_MONEY_TO_REGEX = Regex(
-            "(?:send money|kirim uang)\\s+(?:rp|idr)?\\.?\\s*[\\d.,]+\\s+(?:to|ke)\\s+([A-Za-z][A-Za-z .'-]{1,40}?)\\s*[-–—]\\s*([\\d*•xX]{6,})",
+            "(?:send money|kirim uang)\\s+(?:rp|idr)?\\.?\\s*[\\d.,Il|!i\\]\\[/Oo]+\\s+(?:to|ke)\\s+([A-Za-z][A-Za-z .'-]{1,40}?)\\s*[-–—]\\s*([\\d*•xX]{6,})",
+            RegexOption.IGNORE_CASE
+        )
+        private val SEND_MONEY_AMOUNT_REGEX = Regex(
+            "(?:send money|kirim uang)\\s+((?:rp|idr)?\\.?\\s*[\\d.,Il|!i\\]\\[/Oo]+)",
             RegexOption.IGNORE_CASE
         )
         private val TARIF_DAYA_REGEX = Regex("\\b([A-Z]\\d[A-Z]?\\s*/\\s*\\d{3,6})\\b", RegexOption.IGNORE_CASE)

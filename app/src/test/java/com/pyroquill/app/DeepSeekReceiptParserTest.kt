@@ -5,8 +5,12 @@ import com.pyroquill.app.data.AppSettings
 import com.pyroquill.app.data.ReceiptType
 import com.pyroquill.app.data.SenderProfile
 import com.pyroquill.app.ocr.DeepSeekReceiptParser
+import com.pyroquill.app.ocr.DeepSeekReceiptParser.Companion.asRupiahLong
+import com.pyroquill.app.ocr.ScanMode
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -220,5 +224,36 @@ class DeepSeekReceiptParserTest {
         val strFloatJson = """{"tipe_struk":"trf","confident":true,"amount":"150000.0","r_bank":"BCA","r_name":"BUDI"}"""
         val strFloatParsed = DeepSeekReceiptParser.parseJsonResponse(strFloatJson, ReceiptType.TRF)
         assertEquals(150_000L, strFloatParsed.record.amount)
+    }
+
+    @Test
+    fun asRupiahLong_normalizesOcrConfusablesAndPreservesNonNumericWords() {
+        val confusableCases = listOf(
+            "RpI60.000" to 160_000L,
+            "Rpl60.000" to 160_000L,
+            "Rp|60.000" to 160_000L,
+            "Rp!60.000" to 160_000L,
+            "Rp16O.000" to 160_000L,
+            "Rp16o.000" to 160_000L,
+            "RpI60.000,00" to 160_000L,
+            "IDR |60.000" to 160_000L
+        )
+        for ((input, expected) in confusableCases) {
+            assertEquals("Failed for '$input'", expected, JsonPrimitive(input).asRupiahLong())
+        }
+        assertNull(JsonPrimitive("RP INFO").asRupiahLong())
+        assertEquals(0L, JsonPrimitive("Rp I0").asRupiahLong())
+
+        val json = """{"tipe_struk":"trf","confident":true,"amount":"RpI60.000","r_bank":"DANA","r_name":"Ridwan","r_num":"083848646429"}"""
+        val parsed = DeepSeekReceiptParser.parseJsonResponse(json, ReceiptType.TRF)
+        assertEquals(160_000L, parsed.record.amount)
+    }
+
+    @Test
+    fun buildSystemPrompt_warnsAboutOcrConfusablesAndCrossCheck() {
+        val prompt = DeepSeekReceiptParser.buildSystemPrompt(ScanMode.AUTO)
+        assertTrue(prompt.contains("RpI60.000"))
+        assertTrue(prompt.contains("Send Money"))
+        assertTrue(prompt.contains("Total Payment"))
     }
 }

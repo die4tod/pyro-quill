@@ -347,4 +347,151 @@ class OfflineReceiptParserTest {
         assertTrue(forcedBill.confident)
         assertEquals(50_000L, forcedBill.record.amount)
     }
+
+    @Test
+    fun parseDanaRidwan160k_extractsNominalRefRecipientAndTotals() {
+        val danaSettings = AppSettings(
+            storeName = "TOKO TAJUL",
+            showAdminFee = true,
+            adminFeeType = AdminFeeType.FIXED,
+            fixedAdminFee = 2_000L
+        )
+        val ocr = """
+            DANA
+            27 Dec 2026 · 10:12
+            Transaction success!
+            Send Money Rp160.000 to Ridwan - 083848646429
+            Total Payment Rp160.000
+            Payment Method DANA Balance
+            Receiver Detail
+            Name Ridwan
+            DANA Account 083848646429
+            Transaction Detail
+            Transaction ID 2026122710121420010100166483639772299
+        """.trimIndent()
+
+        val result = parser.parseOcrText(ocr, ScanMode.AUTO, danaSettings, "01-01-2026 00:00:00").getOrThrow()
+
+        assertEquals(ReceiptType.TRF, result.detectedType)
+        assertTrue(result.confident)
+        assertEquals("2026122710121420010100166483639772299", result.record.ref)
+        assertEquals("Ridwan", result.record.recipientName)
+        assertEquals("DANA", result.record.recipientBank)
+        assertEquals("083848646429", result.record.recipientAccount)
+        assertEquals(160_000L, result.record.amount)
+        assertEquals(2_000L, result.record.adminFee)
+        assertEquals(162_000L, result.record.total)
+    }
+
+    @Test
+    fun parseDanaRidwan160k_normalizesOcrConfusablesAfterRp() {
+        val danaSettings = AppSettings(
+            storeName = "TOKO TAJUL",
+            showAdminFee = true,
+            adminFeeType = AdminFeeType.FIXED,
+            fixedAdminFee = 2_000L
+        )
+        val variants = listOf(
+            "RpI60.000",
+            "Rpl60.000",
+            "Rp|60.000",
+            "Rp!60.000",
+            "Rpi60.000",
+            "Rp]60.000",
+            "Rp[60.000",
+            "Rp/60.000",
+            "Rp16O.000"
+        )
+        for (token in variants) {
+            val ocr = """
+                DANA
+                27 Dec 2026 · 10:12
+                Transaction success!
+                Send Money $token to Ridwan - 083848646429
+                Total Payment $token
+                Payment Method DANA Balance
+                Transaction ID 2026122710121420010100166483639772299
+            """.trimIndent()
+
+            val result = parser.parseOcrText(ocr, ScanMode.AUTO, danaSettings, "01-01-2026 00:00:00").getOrThrow()
+            assertEquals("Amount failed for $token", 160_000L, result.record.amount)
+            assertEquals("Admin failed for $token", 2_000L, result.record.adminFee)
+            assertEquals("Total failed for $token", 162_000L, result.record.total)
+            assertEquals("Recipient name failed for $token", "Ridwan", result.record.recipientName)
+            assertEquals("Recipient account failed for $token", "083848646429", result.record.recipientAccount)
+        }
+    }
+
+    @Test
+    fun parseDanaDroppedLeadingOne_reconcilesBothDirections() {
+        val totalDroppedOcr = """
+            DANA
+            Transaction success!
+            Send Money Rp160.000 to Ridwan - 083848646429
+            Total Payment Rp60.000
+            Transaction ID 2026122710121420010100166483639772299
+        """.trimIndent()
+        val totalDroppedResult = parser.parseOcrText(totalDroppedOcr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(160_000L, totalDroppedResult.record.amount)
+
+        val sendMoneyDroppedOcr = """
+            DANA
+            Transaction success!
+            Send Money Rp60.000 to Ridwan - 083848646429
+            Total Payment Rp160.000
+            Transaction ID 2026122710121420010100166483639772299
+        """.trimIndent()
+        val sendMoneyDroppedResult = parser.parseOcrText(sendMoneyDroppedOcr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(160_000L, sendMoneyDroppedResult.record.amount)
+
+        val baseDroppedOcr = """
+            Transfer Berhasil
+            Bank Tujuan: DANA
+            Nominal: Rp60.000
+            Total Bayar: Rp160.000
+        """.trimIndent()
+        val baseDroppedResult = parser.parseOcrText(baseDroppedOcr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(160_000L, baseDroppedResult.record.amount)
+    }
+
+    @Test
+    fun normalizeRupiahOcr_handlesStandaloneLeadingConfusableAndPreservesWords() {
+        assertEquals("160.000", OfflineReceiptParser.normalizeRupiahOcr("I60.000"))
+        assertEquals("Nominal: 160.000", OfflineReceiptParser.normalizeRupiahOcr("Nominal: l60.000"))
+        assertEquals("RP INFO", OfflineReceiptParser.normalizeRupiahOcr("RP INFO"))
+        assertEquals("RP I0", OfflineReceiptParser.normalizeRupiahOcr("RP I0"))
+        assertEquals("Rp160.000/bulan", OfflineReceiptParser.normalizeRupiahOcr("Rp160.000/bulan"))
+
+        val standaloneOcr = """
+            Transfer Berhasil
+            Bank Tujuan: DANA
+            Nominal: I60.000
+            Info: RP INFO
+        """.trimIndent()
+        val result = parser.parseOcrText(standaloneOcr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(160_000L, result.record.amount)
+    }
+
+    @Test
+    fun parseFeeBearingTransfers_areNotAlteredByLeadingOneReconciliation() {
+        val fee500kOcr = """
+            Transfer Berhasil
+            Bank Tujuan: MANDIRI
+            Nominal: Rp500.000,00
+            Biaya Admin: Rp2.500,00
+            Total: Rp502.500,00
+        """.trimIndent()
+        val fee500kResult = parser.parseOcrText(fee500kOcr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(500_000L, fee500kResult.record.amount)
+
+        val fee100kOcr = """
+            Transfer Berhasil
+            Bank Tujuan: BCA
+            Nominal: Rp100.000
+            Biaya Admin: Rp800
+            Total Payment: Rp100.800
+        """.trimIndent()
+        val fee100kResult = parser.parseOcrText(fee100kOcr, ScanMode.TRF, defaultSettings, "01-01-2026 00:00:00").getOrThrow()
+        assertEquals(100_000L, fee100kResult.record.amount)
+    }
 }

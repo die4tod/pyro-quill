@@ -251,6 +251,7 @@ class DeepSeekReceiptParser(
 
                 Aturan umum:
                 - Nominal uang ("amount", "denda", "materai", "ppn", "ppj", "angsuran", "rp_stroom") harus berupa angka bulat integer Rupiah tanpa "Rp", tanpa titik ribuan, dan abaikan ",00" di belakang koma.
+                - Waspadai salah baca OCR setelah "Rp"/"IDR": karakter mirip angka tepat setelah "Rp" seperti "I", "l", "|", "!", "i", "]", "[", "/" sering merupakan digit "1" (contoh: "RpI60.000"/"Rpl60.000"/"Rp|60.000" -> 160000), dan "O"/"o" adalah "0". Cross-check "Send Money"/"Kirim Uang" dengan "Total Payment"/"Total Bayar" jika salah satunya kehilangan digit "1" di depan (misal 60000 vs 160000 -> gunakan 160000).
                 - Tanggal ("date") ubah sebisa mungkin ke format "DD-MM-YYYY HH:mm:ss" (jika jam tidak ada pakai "00:00:00", jika tanggal tidak ditemukan kosongkan "").
                 - Nomor referensi / SN / No. Transaksi masukkan ke "ref".
                 - Jika suatu field tidak ada pada teks OCR atau tidak relevan dengan "tipe_struk", JANGAN sertakan field tersebut (hemat token output). Jangan mengarang data.
@@ -526,7 +527,7 @@ class DeepSeekReceiptParser(
             }
         }
 
-        private fun JsonElement.asRupiahLong(): Long? {
+        internal fun JsonElement.asRupiahLong(): Long? {
             if (this is JsonNull) return null
             val primitive = this as? JsonPrimitive ?: return null
             val raw = primitive.content.trim()
@@ -536,9 +537,17 @@ class DeepSeekReceiptParser(
                 raw.toBigDecimalOrNull()?.let { return it.toLong() }
             }
             // Strip currency prefix and decimal fraction such as .0, .00, or ,00
-            val normalized = raw
+            val stripped = raw
                 .replace(Regex("(?i)(?:rp|idr)\\.?\\s*"), "")
                 .replace(Regex("[.,]\\d{1,2}$"), "")
+                .trim()
+            val normalized = if (stripped.count { it.isDigit() } >= 2) {
+                stripped
+                    .replace(Regex("[Il|!]"), "1")
+                    .replace(Regex("[Oo]"), "0")
+            } else {
+                stripped
+            }
             val digits = normalized.filter { it.isDigit() }
             return digits.toLongOrNull()
         }
